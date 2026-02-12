@@ -1,0 +1,2823 @@
+---
+title: "Optimizing water productivity in Date Palm_Thesis Code"
+author: "Rena Halawi Ghosn"
+date: "2026-02-12"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+
+# YIELD & IRRIGATION DATA
+## Loading the Data: Yield & Water input
+```{r}
+# Load your data
+yield <- read.csv("yield_long_format.csv")
+yield$in_10_trees_avg_bunches_number <- yield$X10_trees_avg_bunches_number
+yield$X10_trees_avg_bunches_number <- NULL
+water_input <- read.csv("Water_Input_Readings_Long.csv")
+water_input$Required_Irrigation_Level <- as.factor(as.character(water_input$Required_Irrigation_Level))
+
+
+# descriptive stats:
+library(dplyr)
+
+irrigation_reality_per_day <- water_input %>%
+  group_by(Tree_Number) %>%
+  summarise(
+    Min_per_day = min(Water_Per_Day_L, na.rm = TRUE),
+    Q1_per_day = quantile(Water_Per_Day_L, 0.25, na.rm = TRUE),
+    Median_per_day = median(Water_Per_Day_L, na.rm = TRUE),
+    Mean_per_day = mean(Water_Per_Day_L, na.rm = TRUE),
+    Q3_per_day = quantile(Water_Per_Day_L, 0.75, na.rm = TRUE),
+    Max_per_day = max(Water_Per_Day_L, na.rm = TRUE),
+    SD_per_day = sd(Water_Per_Day_L, na.rm = TRUE),
+    CV_per_day = ((sd(Water_Per_Day_L, na.rm = TRUE)/mean(Water_Per_Day_L, na.rm = TRUE))*100),
+    Variance_per_day = var(Water_Per_Day_L, na.rm = TRUE)
+  )
+irrigation_reality_per_day
+```
+
+
+# Distribution of irrigation: Proof that irrigation per line is very random
+```{r}
+library(dplyr)
+irrigation_summary <- water_input %>%
+  group_by(Tree_Number, Variety) %>%  # ensure variety is carried over
+  summarise(
+    total_water = sum(Water_Per_Week_L, na.rm = TRUE),
+    mean_water = mean(Water_Per_Week_L, na.rm = TRUE),
+    Min = min(Water_Per_Week_L, na.rm = TRUE),
+    Max = max(Water_Per_Week_L, na.rm = TRUE),
+    CV = ((sd(Water_Per_Week_L, na.rm = TRUE)/mean(Water_Per_Week_L, na.rm = TRUE))*100),
+    avg_water_per_day = total_water / (9 * 7), # <-- based on the total_water over 9 weeks
+    .groups = "drop"
+  )
+
+
+# looking at average water applied to each variety 
+# *based on the total water over 9 weeks*:
+summary(irrigation_summary$avg_water_per_day) # <- for all varieties
+
+summary(irrigation_summary$avg_water_per_day[irrigation_summary$Variety == "Khudri"])
+  
+summary(irrigation_summary$avg_water_per_day[irrigation_summary$Variety == "Ajwa"])
+
+summary(irrigation_summary$avg_water_per_day[irrigation_summary$Variety == "Sukkary"])
+
+
+# Distribution of total water per variety:
+ggplot(irrigation_summary, aes(x = Variety, y = total_water, fill = Variety)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA) +     # draw boxplots 
+                                                # (no outliers since we plot points)
+  geom_jitter(
+    aes(color = Variety), 
+    width = 0.15, size = 3, alpha = 0.8
+  ) +                                                # plot each tree
+  labs(
+    title = "Distribution of Total Water per Variety",
+    x = "Variety",
+    y = "Total Water (L)",
+    fill = "Variety",
+    color = "Tree (by Variety)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(size = 18, face = "bold", hjust = 0.5),  # main title
+    axis.title.x = element_text(size = 16),  # x-axis title
+    axis.title.y = element_text(size = 16),  # y-axis title
+    axis.text.x = element_text(size = 14),   # x-axis numbers
+    axis.text.y = element_text(size = 14),   # y-axis numbers
+    legend.title = element_text(size = 15),  # legend title
+    legend.text = element_text(size = 13)    # legend labels
+  )
+
+
+# Irrigation trend over time per tree according to variety (messy):
+ggplot(water_input, aes(
+  x = Reading_Number,
+  y = Water_Per_Week_L,
+  group = Tree_Number,
+  color = as.factor(Variety)
+)) +
+  geom_line(alpha = 0.7, linewidth = 1) +
+  scale_x_continuous(
+    breaks = 1:9,     # explicitly show readings 1 to 9
+    labels = 1:9
+  ) +
+  labs(
+    title = "Irrigation Trend Over Time per Tree",
+    x = "Reading Number (Week)",
+    y = "Water per Week (L)",
+    color = "Variety"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "right",
+    panel.grid.minor = element_blank()
+  )
+
+```
+### Above graphs show great variablity/instability in irrigation. 
+
+
+# Yield Distribution in general and separated by varieties (descriptive stats)
+```{r}
+# Merged irrigation summary with yield data
+merged_data <- yield %>%
+  inner_join(irrigation_summary, by = c("Tree_Number", "Variety"))
+
+# summary stats overall
+summary(merged_data$Avg_Kg_Per_tree)
+# or library(psych) ; describe(merged_data$Avg_Kg_Per_tree)
+
+    # by variety
+library(dplyr)
+merged_data %>%
+  group_by(Variety) %>%
+  summarise(
+    n = n(),
+    mean = mean(Avg_Kg_Per_tree, na.rm = TRUE),
+    sd = sd(Avg_Kg_Per_tree, na.rm = TRUE),
+    median = median(Avg_Kg_Per_tree, na.rm = TRUE),
+    min = min(Avg_Kg_Per_tree, na.rm = TRUE),
+    max = max(Avg_Kg_Per_tree, na.rm = TRUE),
+    skew = psych::skew(Avg_Kg_Per_tree, na.rm = TRUE),
+    kurtosis = psych::kurtosi(Avg_Kg_Per_tree, na.rm = TRUE)
+  )
+
+# histogram of yield + density plot overall
+hist(merged_data$Avg_Kg_Per_tree,
+     breaks = 10,
+     col = "skyblue",
+     main = "Distribution of Avg Yield per Tree (Overall)",
+     xlab = "Avg_Kg_Per_tree")
+ggplot(merged_data, aes(x = Avg_Kg_Per_tree)) +
+  geom_density(fill = "lightgreen", alpha = 0.5) +
+  labs(title = "Density Plot of Avg Yield per Tree (Overall)",
+       x = "Avg_Kg_Per_tree")
+
+
+    # by variety (+ violin plot)
+library(ggplot2) ;ggplot(merged_data, aes(x = Avg_Kg_Per_tree)) +
+  geom_histogram(color = "black", fill = "skyblue", bins = 10) +
+  facet_wrap(~ Variety, scales = "free_y") +
+  labs(title = "Yield Distribution by Variety",
+       x = "Avg_Kg_Per_tree", y = "Count")
+ggplot(merged_data, aes(x = Avg_Kg_Per_tree, fill = Variety)) +
+  geom_density(alpha = 0.4) +
+  labs(title = "Yield Density Curves by Variety",
+       x = "Avg_Kg_Per_tree") +
+  theme_minimal()
+ggplot(merged_data, aes(x = Variety, y = Avg_Kg_Per_tree, fill = Variety)) +
+  geom_violin(trim = FALSE, alpha = 0.6) +
+  geom_boxplot(width = 0.15, outlier.shape = 21, fill = "white") +
+  labs(title = "Violin Plot of Yield per Variety",
+       y = "Avg_Kg_Per_tree") +
+  theme_minimal()
+
+# boxplot of yield by variety
+ggplot(merged_data, aes(x = Variety, y = Avg_Kg_Per_tree, fill = Variety)) +
+  geom_boxplot() +
+  labs(title = "Yield Distribution Across Varieties",
+       y = "Avg Yield per Tree (kg)") +
+  theme_minimal()
+
+```
+
+
+# Merging the data (irrigation & yield)
+```{r}
+# Merge irrigation summary with yield data
+merged_data <- yield %>%
+  inner_join(irrigation_summary, by = c("Tree_Number", "Variety"))
+
+# View merged dataset
+head(merged_data)
+```
+
+
+# Fitting a simple model (interaction term is not significant): Avg_Kg_Per_tree ~ total_water + Variety ---- EXPLORATORY ONLY, NOT INFERENTIAL
+```{r}
+# 1. Fit the simple, correct model
+model_refit <- lm(Avg_Kg_Per_tree ~ total_water + Variety, data = merged_data)
+
+# 2. Summary of coefficients (partial effects)
+summary(model_refit)
+## --> total_water: Estimate = -0.0018885, p = 0.00972. 
+## ==>For every additional 1000 units of water (whatever the unit is), 
+## yield decreases by ~1.89 kg per tree. 
+## This is a negative and statistically significant relationship. 
+## So more water >> lower yield, after adjusting for Variety.
+## -> VarietySukkary: VarietySukkary estimate = +9.49 kg, p = 0.00286.
+## ==> Sukkary produces ~9.5 kg more per tree than the baseline variety (Khudri), 
+## on average. Variety differences are strong.
+
+# 3. Type III ANOVA (general effect tests)
+car::Anova(model_refit, type = "III")
+
+# type I anova (Does total_water explain any variance before adding Variety?):
+anova(model_refit)
+## This does NOT mean “water has no effect”. 
+## It means: “When total_water is tested before accounting for Variety, 
+## it explains almost no unique variation.” - This is purely an ordering artifact.
+```
+
+### We now test the proper hypothesis: “Does water independently predict yield after controlling for Variety (i.e., the partial effect)?”
+### And the answer is YES, with strong evidence (p ~ 0.0097). *However, we have to note that total water is very confounded with Variety as we saw in the box plots earlier; thus, it is not clear nor easy to conclude that water alone has this effect on yield.*
+
+## Final Interpretation (scientifically):
+## Irrigation (total water applied) has a statistically significant negative effect on yield.
+## Sukkary yields are significantly higher than the other variety.
+## These effects are independent and additive.
+
+
+### anova(model_refit) (Type I): Tests total_water FIRST >> looks non-significant -- (misleading for our purpose)
+### Type III ANOVA: Tests total_water AFTER adjusting for Variety >> significant -- (correct test for scientific interpretation)
+### Therefore: Water DOES have a significant effect on yield after controlling for Variety.
+
+# Assumption Checks for the simple model: Avg_Kg_Per_tree ~ total_water + Variety
+```{r}
+# =====================
+# Model diagnostics
+# =====================
+biometryassist::resplot(model_refit)
+
+# 1. Residual plot - checks equal variance & linearity
+plot(model_refit, which = 1)
+
+# 2. Normal Q-Q plot for residuals
+plot(model_refit, which = 2)
+
+# 3. Scale-location plot (checks homoscedasticity)
+plot(model_refit, which = 3)
+
+# 4. Residuals vs Leverage (detect influential trees)
+plot(model_refit, which = 5)
+```
+
+
+# Correlation b/w yield & total water
+```{r}
+# Normality checks
+shapiro.test(merged_data$Avg_Kg_Per_tree) ; shapiro.test(merged_data$total_water)
+
+    # normality by variety ---> data is normally distributed
+library(dplyr)
+merged_data %>%
+  group_by(Variety) %>%
+  summarise(
+    p_yield = shapiro.test(Avg_Kg_Per_tree)$p.value,
+    p_water = shapiro.test(total_water)$p.value
+  ) 
+
+  # histograms & QQ plots
+par(mfrow=c(2,2))
+
+hist(merged_data$Avg_Kg_Per_tree, main="Yield histogram")
+qqnorm(merged_data$Avg_Kg_Per_tree); qqline(merged_data$Avg_Kg_Per_tree)
+
+hist(merged_data$total_water, main="Total water histogram")
+qqnorm(merged_data$total_water); qqline(merged_data$total_water)
+
+# Linearity check ===> not satisfied (for Pearson Correlation)
+plot(merged_data$total_water, merged_data$Avg_Kg_Per_tree,
+     pch=19, xlab="Total water", ylab="Yield",
+     main="Scatterplot for linearity check")
+abline(lm(Avg_Kg_Per_tree ~ total_water, data=merged_data), col="red")
+
+
+
+# Correlation test b/w total water and yield:
+cor.test(merged_data$Avg_Kg_Per_tree, merged_data$total_water, method = "spearman")
+
+## Correlation by variety:
+by(merged_data, merged_data$Variety, function(df)
+  cor.test(df$Avg_Kg_Per_tree, df$total_water, method = "spearman"))
+## ==> For Khudri, yield is significantly negatively correlated with total water 
+## applied; i.e., higher irrigation implies lower yield
+## ==> For Sukkary, yield is not significant, but is negatively correlated with 
+## total water applied; i.e., higher irrigation implies lower yield 
+## --- this could be due to low variation in Sukkary (yield and total water)
+```
+
+
+# Correlaion b/w yield & unripen fruit
+```{r}
+# adding unripe fruit as a ratio to the data set
+merged_data$unripe_ratio <- merged_data$kg_unripe_fruit / 
+                            merged_data$Yield_Per_10_trees_in_kg
+
+# distribution of unripe fruit %
+summary(merged_data$unripe_ratio)*100
+
+# visual distribution of yield and unripe ratio:
+cols <- as.numeric(as.factor(merged_data$Variety))
+
+plot(merged_data$unripe_ratio,
+     merged_data$Avg_Kg_Per_tree,
+     xlab = "Unripe Fruit Ratio",
+     ylab = "Average Yield per Tree (kg)",
+     pch = 19,
+     col = cols)
+text(merged_data$unripe_ratio,
+     merged_data$Avg_Kg_Per_tree,
+     labels = merged_data$Tree_Number,
+     pos = 3,
+     cex = 0.8,
+     col = cols)
+legend("topright",
+       legend = levels(as.factor(merged_data$Variety)),
+       col = 1:length(levels(as.factor(merged_data$Variety))),
+       pch = 19)
+# or, another visualization for each variety alone:
+ggplot2::ggplot(merged_data, aes(unripe_ratio, Avg_Kg_Per_tree, color = Variety)) +
+  geom_point(size = 3) +
+  geom_text(aes(label = Tree_Number), vjust = -0.5) +
+  facet_wrap(~ Variety) +
+  labs(x = "Unripe Ratio", y = "Average Yield per Tree (kg)")
+
+# Normality checks 
+shapiro.test(merged_data$Avg_Kg_Per_tree) ; shapiro.test(merged_data$unripe_ratio)
+
+  # by cultivar --> satisfied
+library(dplyr)
+
+merged_data %>%
+  group_by(Variety) %>%
+  summarise(
+    p_yield = shapiro.test(Avg_Kg_Per_tree)$p.value,
+    p_unripe = shapiro.test(unripe_ratio)$p.value
+  )
+
+
+  # visual checks: histogram and QQ plot
+par(mfrow=c(2,2))
+
+hist(merged_data$Avg_Kg_Per_tree,
+     main="Avg_Kg_Per_tree histogram")
+qqnorm(merged_data$Avg_Kg_Per_tree); qqline(merged_data$Avg_Kg_Per_tree)
+
+hist(merged_data$unripe_ratio,
+     main="Unripe ratio histogram")
+qqnorm(merged_data$unripe_ratio); qqline(merged_data$unripe_ratio)
+
+# Linearity check (for Pearson correlation) ==> relatively satisfied
+plot(merged_data$unripe_ratio,
+     merged_data$Avg_Kg_Per_tree,
+     pch=19,
+     xlab="Unripe ratio",
+     ylab="Average yield per tree (kg)",
+     main="Linearity check: Avg_Kg_Per_tree vs Unripe Ratio")
+
+abline(lm(Avg_Kg_Per_tree ~ unripe_ratio, data=merged_data), col="red")
+
+
+
+# most reasonable -> checking proportion of unripe fruit / total fruit:
+cor.test(merged_data$unripe_ratio,
+         merged_data$Avg_Kg_Per_tree,
+         method = "pearson")
+## ==> very strong & significant correlation >> Lower yield is strongly associated 
+## with a higher proportion of unripe fruit.
+## ==>> The proportion of unripe fruit is diagnostically meaningful. 
+##   The absolute kg is not.
+## ===>> Absolute unripe fruit (kg) is not related to yield, but the 
+## percentage of unripe fruit is strongly negatively correlated with 
+## yield—trees with lower yield have a significantly higher fraction of unripe fruit, 
+## likely driven by irrigation level.
+
+# Correlation b/w proportion of unripe fruit and total fruit, SEPARATED BY VARIETY:
+by(merged_data, merged_data$Variety, function(df) 
+   {cor.test(df$unripe_ratio, df$Avg_Kg_Per_tree, method = "pearson")})
+## --> In Khudri, more unripe fruit is strongly linked with lower yield. 
+## However, in Sukkary, same direction (moderate negative correlation), 
+##                     but too few points (n=6) to detect significance.
+## ==> The negative correlation trend is consistent across varieties 
+## (even though one is significant and the other is not), this strongly suggests
+##               that the phenomenon is real, and not random.
+
+## Note: Sukkary became non-significant because: we only have n = 6 points per variety; 
+## correlation tests with n < 10 have very low statistical power; 
+## a moderate correlation like –0.63 cannot become significant unless n is larger. 
+## => This is purely a sample size limitation, not a biological difference.
+## The combined analysis was driven by Khudri strength + shared direction; 
+## When we pool both varieties: we increase sample size; 
+## the shared negative trend becomes stronger and detectable; 
+## But when splitting: each variety loses power, one stays significant (Khudri), 
+## one becomes non-significant (Sukkary), but still shows the same pattern.
+
+```
+
+
+# Calculating Water Productivity (relative to the 9 weeks period) + Descriptive stats
+```{r}
+# Add Relative Water Productivity (kg per m3) to merged_data:
+merged_data <- merged_data %>%
+  mutate(
+    total_water_m3 = total_water / 1000,  # convert L -> m3
+    water_productivity = Avg_Kg_Per_tree / total_water_m3
+  )
+
+
+# Overall descriptive stats:
+summary(merged_data$water_productivity)
+psych::describe(merged_data$water_productivity)
+
+
+# Descriptive stats of RWP by variety:
+merged_data %>%
+  group_by(Variety) %>%
+  summarise(
+    n = n(),
+    mean_WP = mean(water_productivity, na.rm = TRUE),
+    sd_WP = sd(water_productivity, na.rm = TRUE),
+    median_WP = median(water_productivity, na.rm = TRUE),
+    min_WP = min(water_productivity, na.rm = TRUE),
+    max_WP = max(water_productivity, na.rm = TRUE),
+    CV_WP = (sd_WP / mean_WP) * 100
+  )
+
+  # Distribution with tree labels
+ggplot(merged_data, aes(x = Variety, y = water_productivity, color = Variety)) +
+  geom_jitter(width = 0.15, size = 3) +
+  geom_text(
+    aes(label = Tree_Number),
+    vjust = -1,
+    size = 3,
+    check_overlap = TRUE,
+    show.legend = FALSE   # labels don’t need a legend
+  ) +
+  labs(
+    title = "Tree-Level Relative Water Productivity by Variety",
+    x = "Variety",
+    y = "Water Productivity (kg yield per 
+                             cubic meter of water)",
+    color = "Variety"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    legend.position = "right"
+  )
+
+
+# checking normality and homogeneity of variances to choose which significance tests to use:
+merged_data %>%
+  group_by(Variety) %>%
+  summarise(
+    n = n(),
+    shapiro_p = shapiro.test(water_productivity)$p.value
+  )
+ggplot(merged_data, aes(sample = water_productivity)) +
+  stat_qq() +
+  stat_qq_line() +
+  facet_wrap(~Variety) +
+  theme_minimal()
+### Normality satisfied
+
+car::leveneTest(water_productivity ~ Variety, data = merged_data)
+ ### Heteroscedasticity !
+## ==> Welch's one-way ANOVA along with Games-Howell post-hoc test will be used
+## instead of standard ANOVA/Tukey test which require normality & homoscedasticity
+
+oneway.test(water_productivity ~ Variety,
+            data = merged_data,
+            var.equal = FALSE)
+  ## p-value allows us to indicate that there is no sufficient evidence that the 
+  ## 2 means differ.
+
+library(rstatix)
+gh <- merged_data %>%
+  games_howell_test(water_productivity ~ Variety)
+gh
+
+#### Differences in relative water productivity among varieties were evaluated 
+#### using Welch’s one-way ANOVA due to heterogeneity of variances. 
+#### Pairwise comparisons were performed using the Games-Howell post-hoc test. 
+#==> Varieties sharing the same letter are not significantly different at p<=0.05.
+
+library(multcompView)
+# Convert GH results to a matrix
+library(multcompView)
+
+pvals <- gh$p.adj
+names(pvals) <- paste(gh$group1, gh$group2, sep = "-")
+
+
+# Build letter display
+gh_letters <- multcompLetters(pvals, threshold = 0.05)
+
+wp_letters <- data.frame(
+  Variety = names(gh_letters$Letters),
+  Letters = gh_letters$Letters)
+
+
+  # boxplots by variety, with significance letters:
+label_positions <- merged_data %>%
+  group_by(Variety) %>%
+  summarise(
+    y = max(water_productivity, na.rm = TRUE) * 1.08
+  ) %>%
+  left_join(wp_letters, by = "Variety")
+geom_text(
+  data = label_positions,
+  aes(x = Variety, y = y, label = Letters),
+  size = 6,
+  fontface = "bold",
+  inherit.aes = FALSE
+)
+ggplot(merged_data, aes(x = Variety, y = water_productivity, fill = Variety)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA) +
+  geom_jitter(
+    aes(color = Variety),
+    width = 0.15, size = 3, alpha = 0.8
+  ) +
+  geom_text(
+    data = label_positions,
+    aes(x = Variety, y = y, label = Letters),
+    size = 6,
+    fontface = "bold",
+    inherit.aes = FALSE
+  ) +
+  labs(
+    title = "Relative Water Productivity by Variety",
+    x = "Variety",
+    y = "Water Productivity (kg yield per 
+                    cubic meter of water)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    plot.title = element_text(face = "bold", hjust = 0.5),
+    legend.position = "right"
+  )
+```
+
+### Note that according to literature, WP in commercial date palm cultivation in KSA ranges from ~0.4 - 0.7 kg/m^3, and ~ 0.5 kg/m^3 in Al Qassim region (reference: https://doi.org/10.1007/s13201-019-0936-6). Whereas in controlled/automated irrigation experiments (ex. Al-Hasa, KSA - reference: https://doi.org/10.3390/agriculture12030343), WP ranged from ~0.55 - 2.1 kg/m^3.
+### On another note, comparing DP with different irrigated crops (reference: https://doi.org/10.1016/j.agwat.2004.04.007), global mean for WP is relatively higher for other crops, such as wheat (~0.6-1.7 kg/m^3), rice (~0.6-1.6 kg/m^3), maize (~1.1-2.7 kg/m^3)... Also, looking at other global means of WP for fruits (~1.15 kg/m^3) and vegetables (highest productivity category: ~4+ kg/m^#) (reference: ISBN 978-92-5-133441-6).
+### Therefore, Date palms often have lower water productivity relative to many staple crops on a per-m^3 basis - especially cereals and vegetables -- but results vary massively depending on climate, irrigation system, and management.
+
+## However, for our case, we observe relatively high WP means (Khudri: ~3.45 kg/m^3, Sukkary: ~ 2.45 kg/m^3) as this value takes into account water applied over 9 weeks only - study period -, and not the full season duration. Yet, it allows us to compare relative productivity levels among cultivars: Khudri seems to have higher WP than Sukkary, but their means do not differ significantly according to performed significance tests (Welch ANOVA + Games-Howell).
+
+
+# Testing variety effect on WP
+```{r}
+# Linear model: does variety affect water productivity?
+wp_model <- lm(water_productivity ~ Variety, data = merged_data)
+
+summary(wp_model)
+car::Anova(wp_model, type = "III")
+
+# ==>> Variety is NOT a statistically significant predictor of water productivity.
+# thus, After normalizing yield by total water applied (kg/m3), 
+#  the varieties do not differ significantly in their water productivity. 
+
+# ==>> Sukkary yields more because it receives more water, 
+#       not because it converts water more efficiently.
+```
+
+
+### Testing the effect of including within-variety-centered total water on WP -- exploratory - since total water is mechanically related to the response (WP)
+```{r}
+# centering total water within variety
+merged_data <- merged_data %>%
+  group_by(Variety) %>%
+  mutate(
+    total_water_c = scale(total_water, center = TRUE, scale = FALSE)
+  ) %>%
+  ungroup()
+
+# “Does irrigation affect WP differently within each variety?”
+wp_model_ext <- lm(
+  water_productivity ~ Variety + Variety:total_water_c,
+  data = merged_data
+)
+
+summary(wp_model_ext)
+## intercept= 3.446 => mean WP for khudri at its mean irrigation level.
+## VarietySukkary= -0.987 (p= 0.023) => at average irrigation within each variety,
+##                  Sukkary has ~1 kg/m3 less WP than Khudri => Sukkary produces 
+##                  higher yield, but also receives more water -> lower efficiency.
+## VarietyKhudri:total_water_c = -0.000917 (p < 0.001) => Within Khudri, increases 
+##                  in irrigation beyond the cultivar mean are associated with a 
+##                  strong and statistically significant decrease in WP.
+## VarietySukkary:total_water_c = -0.000361 (NS) => within Sukkary, WP doesn't
+##                  respomd significantly to deviations in irrigation.
+
+car::Anova(wp_model_ext, type = "III")
+## This adds/confirms that:
+##    Cultivar identity matters for WP (p= 0.023)
+##    the irrigation-WP relationship differs by cultivar
+## Therefore, WP responses to irrigation were cultivar-specific.
+```
+
+
+
+
+# SOIL DATA: relationship with YIELD
+```{r}
+library(tidyverse)
+library(readxl)
+
+# Read the soil dataset
+soil_data <- read_excel("Soil_Results_Final.xlsx")
+
+
+# clean the data
+# Columns to keep as character/factor
+non_numeric_cols <- c("AGQ_Sample_Code", "Tree_Number", 
+                      "Technical_Replicate", "UUID", "Texture")
+
+soil_data_clean <- soil_data %>%
+  # ensure Tree_Number is character
+  mutate(Tree_Number = as.character(Tree_Number)) %>%
+  # clean "<" symbols and convert all other columns to numeric
+  mutate(across(-all_of(non_numeric_cols), ~ gsub("<", "", .))) %>%
+  mutate(across(-all_of(non_numeric_cols), as.numeric))
+```
+
+### Aggregating the data by Tree_Number
+```{r}
+library(dplyr)
+
+soil_data_summary <- soil_data_clean %>%
+  group_by(Tree_Number) %>%
+  summarise(
+    # Keep the first value for character/factor columns
+    AGQ_Sample_Code = first(AGQ_Sample_Code),
+    Technical_Replicate = paste(unique(Technical_Replicate), collapse = ","),  # show all replicates
+    UUID = first(UUID),
+    Texture = first(Texture),
+    
+    # Average all numeric columns with clean column names
+    Clay_pct = mean(`Clay_%`, na.rm = TRUE),
+    Silt_pct = mean(`Silt_%`, na.rm = TRUE),
+    Sand_pct = mean(`Sand_%`, na.rm = TRUE),
+    Wilting_Point_pct = mean(`Wilting_Point_%`, na.rm = TRUE),
+    Field_Capacity_pct = mean(`Field_Capacity_%`, na.rm = TRUE),
+    pH = mean(pH, na.rm = TRUE),
+    EC_uS_cm = mean(`EC_µS/cm`, na.rm = TRUE),
+    OM_pct = mean(`OM_%`, na.rm = TRUE),
+    Total_N_mg_kg = mean(`Total_N_mg/kg`, na.rm = TRUE),
+    Available_P_mg_kg = mean(`Available_P_mg/kg`, na.rm = TRUE),
+    Active_Lime_pctCaCO3 = mean(`Active_Lime_%CaCO3`, na.rm = TRUE),
+    Available_K_meq_100g = mean(`Available_K_meq/100g`, na.rm = TRUE),
+    Available_Ca_meq_100g = mean(`Available_Ca_meq/100g`, na.rm = TRUE),
+    Available_Mg_meq_100g = mean(`Available_Mg_meq/100g`, na.rm = TRUE),
+    Available_Na_meq_100g = mean(`Available_Na_meq/100g`, na.rm = TRUE),
+    C_N_ratio = mean(`C:N_ratio`, na.rm = TRUE),
+    B_mg_kg = mean(`B_mg/kg`, na.rm = TRUE),
+    Fe_mg_kg = mean(`Fe_mg/kg`, na.rm = TRUE),
+    Mn_mg_kg = mean(`Mn_mg/kg`, na.rm = TRUE),
+    Cu_mg_kg = mean(`Cu_mg/kg`, na.rm = TRUE),
+    Zn_mg_kg = mean(`Zn_mg/kg`, na.rm = TRUE),
+    Exchangeable_Ca_meq_100g = mean(`Exchangeable_Ca_meq/100g`, na.rm = TRUE),
+    Exchangeable_Mg_meq_100g = mean(`Exchangeable_Mg_meq/100g`, na.rm = TRUE),
+    Exchangeable_K_meq_100g = mean(`Exchangeable_K_meq/100g`, na.rm = TRUE),
+    Exchangeable_Na_meq_100g = mean(`Exchangeable_Na_meq/100g`, na.rm = TRUE),
+    CEC_meq_100g = mean(`CEC_meq/100g`, na.rm = TRUE)
+  )
+
+head(soil_data_summary)
+
+#write.csv(soil_data_summary, "Soil_Data_Summary.csv", row.names = FALSE)
+```
+
+## loading cleaned data 
+```{r}
+soil <- read.csv("Soil_Data_Summary.csv")
+
+# Remove rows where all columns are NA
+soil <- soil[!apply(is.na(soil), 1, all), ]
+
+# merge with yield data:
+  # merge by Tree_Number
+# Make sure both data frames have Tree_Number as integer or character
+soil$Tree_Number <- as.integer(soil$Tree_Number)
+merged_data$Tree_Number <- as.integer(merged_data$Tree_Number)
+
+# Merge soil with merged_data (i.e., yield and water) by Tree_Number
+full_data <- merge(merged_data, soil, by = "Tree_Number")
+
+str(full_data)
+```
+
+
+# Soil-Yield data analysis
+```{r}
+# -------------------------------
+# 0. Load libraries
+# -------------------------------
+library(dplyr)
+library(ggplot2)
+library(lme4)
+library(FactoMineR)
+library(corrplot)
+
+# -------------------------------
+# 1. Select relevant variables
+# -------------------------------
+analysis_data <- full_data %>%
+  dplyr::select(Tree_Number, Variety, Avg_Kg_Per_tree, Yield_Per_10_trees_in_kg, 
+         unripe_ratio, total_water,
+         Clay_pct, Silt_pct, Sand_pct, Wilting_Point_pct, Field_Capacity_pct, 
+         OM_pct, 
+         pH, EC_uS_cm, Total_N_mg_kg, Available_P_mg_kg, Available_K_meq_100g, 
+         Active_Lime_pctCaCO3,
+         B_mg_kg, Fe_mg_kg, Mn_mg_kg, Cu_mg_kg, Zn_mg_kg,
+         Exchangeable_Ca_meq_100g, Exchangeable_Mg_meq_100g,
+         Exchangeable_Na_meq_100g, Exchangeable_K_meq_100g,
+         Available_Ca_meq_100g, Available_Mg_meq_100g, Available_Na_meq_100g, 
+         C_N_ratio, CEC_meq_100g)
+
+# -------------------------------
+# 2. Preliminary descriptive statistics === *better done in the code chunk below*
+# -------------------------------
+summary(analysis_data)
+
+  # -------------------------------
+  # 2.1. Descriptive statistics by Variety
+  # -------------------------------
+    analysis_data %>%
+      group_by(Variety) %>%
+      summarise(across(c(Avg_Kg_Per_tree, Yield_Per_10_trees_in_kg, 
+                         unripe_ratio, total_water,
+                         Clay_pct, Silt_pct, Sand_pct, Wilting_Point_pct, 
+                         Field_Capacity_pct,
+                         OM_pct,pH, EC_uS_cm, Total_N_mg_kg, 
+                         Available_P_mg_kg, Available_K_meq_100g,
+                         Available_Ca_meq_100g, Available_Mg_meq_100g, 
+                         Available_Na_meq_100g, C_N_ratio, CEC_meq_100g), 
+                          list(mean=mean, sd=sd), na.rm=TRUE))
+```
+
+
+# Proper descriptive stats Soil-Yield data
+```{r}
+library(tidyverse)
+library(janitor)
+library(psych)
+library(reshape2)
+
+  # identifying soil parameters:
+# Identify numeric soil variables automatically
+soil_vars <- full_data %>%
+  dplyr::select(where(is.numeric)) %>% 
+  dplyr::select(-Avg_Kg_Per_tree, -unripe_ratio, -total_water, -irrigation_levels, 
+         -Max, -CV, -in_10_trees_avg_bunches_number, -mean_water, 
+         -kg_unripe_fruit, -Min, -Yield_Per_10_trees_in_kg, -Sensor_Number, 
+         -Tree_Number) %>% 
+  names()
+
+soil_vars
+
+  # descriptive stats table:
+soil_stats <- full_data %>%
+  dplyr::select(all_of(soil_vars)) %>%
+  psych::describe() %>%
+  as.data.frame() %>%
+  dplyr::select(
+    n, mean, sd, median, min, max, range, 
+    skew, kurtosis
+  ) %>%
+  round(3)
+
+soil_stats
+###### Descriptive statistical analysis of soil physicochemical properties (n = 12) 
+#### revealed that most soil parameters exhibited low to moderate variability, 
+#### including texture (clay, silt, sand), water-holding characteristics (FC, WP), 
+#### pH, and major exchangeable nutrients (Ca, Mg, K). 
+#### These findings indicate that the experimental orchard is characterized by 
+#### a relatively uniform soil environment, minimizing the likelihood that 
+#### soil heterogeneity contributed to the yield differences observed among 
+#### trees or varieties.
+###### In contrast, a subset of chemical parameters - particularly 
+#### electrical conductivity (EC), sodium, and several micro nutrients 
+#### (Fe, Zn, Cu, Mn) - displayed high variability, showed positive skewness, 
+#### and high kurtosis, suggesting localized salinity or nutrient hot-spots.                  
+
+###### Overall, the descriptive statistics confirm that the soil data set is 
+#### reliable, with uniform physical structure and pH, while identifying a few 
+#### chemical variables (notably salinity) that may influence productivity and
+#### warrant inclusion in the soil-yield relationship analysis.
+  
+
+  # Histograms + density lines for all soil variables:
+soil_vars_2 <- full_data %>%
+  dplyr::select(where(is.numeric)) %>% 
+  dplyr::select(
+    -Avg_Kg_Per_tree, -unripe_ratio, -total_water, -irrigation_levels,
+    -Max, -CV, -in_10_trees_avg_bunches_number, -mean_water,
+    -kg_unripe_fruit, -Min, -Yield_Per_10_trees_in_kg, -Sensor_Number,
+    -Tree_Number
+  ) %>% 
+  names()
+
+for (v in soil_vars_2) {
+  p1 <- full_data %>%
+    ggplot(aes(x = .data[[v]])) +
+    geom_histogram(aes(y = ..density..),
+                   bins = 15,
+                   fill = "skyblue",
+                   color = "black",
+                   alpha = 0.6) +
+    geom_density(linewidth = 1.2, color = "red") +
+    theme_minimal() +
+    labs(
+      title = paste("Histogram of", v),
+      x = v,
+      y = "Density"
+    )
+  
+  print(p1)
+}
+
+
+  # Violin + boxplots by Variety (soil structure & variability)
+for (v in soil_vars) {
+  p2 <- full_data %>%
+    ggplot(aes(x = Variety, y = .data[[v]], fill = Variety)) +
+    geom_violin(trim = FALSE, alpha = 0.6) +
+    geom_boxplot(width = 0.1, outlier.shape = 16) +
+    theme_minimal() +
+    labs(
+      title = paste("Distribution of", v, "by Variety"),
+      x = "Variety",
+      y = v
+    )
+  
+  print(p2)
+}
+
+ # Outlier detection (IQR rule) for each soil variable:
+outlier_list <- list()
+
+for (v in soil_vars) {
+  x <- full_data[[v]]
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR <- Q3 - Q1
+  
+  lower <- Q1 - 1.5 * IQR
+  upper <- Q3 + 1.5 * IQR
+  
+  outliers <- full_data %>%
+    filter(.data[[v]] < lower | .data[[v]] > upper) %>%
+    mutate(variable = v)
+  
+  outlier_list[[v]] <- outliers
+}
+
+outliers_df <- bind_rows(outlier_list)
+outliers_df
+    # visualizing outliers for each soil parameter:
+library(tidyverse)
+
+# Loop through each soil variable
+for (v in soil_vars) {
+  
+  # Calculate IQR thresholds
+  x <- full_data[[v]]
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR_val <- Q3 - Q1
+  lower <- Q1 - 1.5 * IQR_val
+  upper <- Q3 + 1.5 * IQR_val
+  
+  # Identify outliers
+  outliers <- full_data %>%
+    filter(.data[[v]] < lower | .data[[v]] > upper)
+  
+  # Plot boxplot with outliers labeled by Tree_ID
+  p3 <- ggplot(full_data, aes(x = "", y = .data[[v]])) +
+    geom_boxplot(outlier.colour = "red", outlier.size = 3) +
+    geom_text(data = outliers,
+              aes(label = Tree_Number, y = .data[[v]]),
+              color = "blue",
+              vjust = -0.5,
+              size = 3.5) +
+    theme_minimal(base_size = 14) +
+    labs(title = paste("Boxplot of", v),
+         y = v, x = "")
+  
+  print(p3)
+}
+    ## same as above but separated by variety:
+library(tidyverse)
+
+# Ensure Variety is a factor
+full_data$Variety <- as.factor(full_data$Variety)
+
+# Loop through each soil variable
+for (v in soil_vars) {
+  
+  # Identify outliers per Variety using IQR
+  df_out <- full_data %>%
+    group_by(Variety) %>%
+    mutate(
+      Q1 = quantile(.data[[v]], 0.25, na.rm = TRUE),
+      Q3 = quantile(.data[[v]], 0.75, na.rm = TRUE),
+      IQR_val = Q3 - Q1,
+      is_outlier = (.data[[v]] < Q1 - 1.5*IQR_val) | (.data[[v]] > Q3 + 1.5*IQR_val)
+    ) %>%
+    ungroup()
+  
+  # Subset only the outliers
+  outliers <- df_out %>% filter(is_outlier)
+  
+  # Plot boxplot by Variety with outliers labeled
+  p4 <- ggplot(df_out, aes(x = Variety, y = .data[[v]], fill = Variety)) +
+    geom_boxplot(outlier.shape = NA, alpha = 0.5) +  # hide default outliers
+    geom_jitter(width = 0.2, height = 0, size = 3, alpha = 0.6) + # show all points
+    geom_text(
+      data = outliers,
+      aes(label = Tree_Number),
+      color = "red",
+      nudge_x = 0.2,
+      vjust = -0.5,
+      size = 3
+    ) +
+    theme_minimal(base_size = 14) +
+    labs(
+      title = paste("Distribution of", v, "by Variety"),
+      x = "Variety",
+      y = v
+    )
+  
+  print(p4)
+}
+
+
+  # Normality checks:
+for (v in soil_vars) {
+  p5 <- full_data %>%
+    ggplot(aes(sample = .data[[v]])) +
+    stat_qq() +
+    stat_qq_line() +
+    theme_minimal() +
+    labs(title = paste("Q-Q Plot for", v))
+  
+  print(p5)
+}
+
+# Initialize results dataframe
+normality_results <- data.frame(
+  Variable = character(),
+  W = numeric(),
+  p_value = numeric(),
+  Normal = logical(),
+  stringsAsFactors = FALSE
+)
+
+# Loop through each soil variable
+for (v in soil_vars) {
+  x <- full_data[[v]]
+  
+  # Remove NAs
+  x <- x[!is.na(x)]
+  
+  # Shapiro-Wilk test
+  if (length(x) >= 3 & length(x) <= 5000) {  # Shapiro-Wilk requires 3-5000 observations
+    test <- shapiro.test(x)
+    normal <- test$p.value > 0.05  # TRUE if not significantly different from normal
+    normality_results <- rbind(normality_results,
+                               data.frame(Variable = v,
+                                          W = test$statistic,
+                                          p_value = test$p.value,
+                                          Normal = normal))
+  } else {
+    normality_results <- rbind(normality_results,
+                               data.frame(Variable = v,
+                                          W = NA,
+                                          p_value = NA,
+                                          Normal = NA))
+  }
+}
+
+# Show results
+normality_results
+
+
+  ## Q-Q plots with Shapiro-Wilk test p-value:
+library(ggplot2)
+
+for (v in soil_vars) {
+  # Remove NAs
+  x <- full_data[[v]]
+  x <- x[!is.na(x)]
+  
+  # Shapiro-Wilk test
+  if (length(x) >= 3 & length(x) <= 5000) {
+    sw <- shapiro.test(x)
+    p_val <- sw$p.value
+  } else {
+    p_val <- NA
+  }
+  
+  # Create Q-Q plot with p-value annotation
+  p5 <- ggplot(full_data, aes(sample = .data[[v]])) +
+    stat_qq() +
+    stat_qq_line() +
+    theme_minimal() +
+    labs(title = paste("Q-Q Plot for", v)) +
+    annotate("text", x = Inf, y = -Inf,
+             label = paste0("Shapiro p = ", signif(p_val, 3)),
+             hjust = 1.1, vjust = -1.1, size = 4, color = "red")
+  
+  print(p5)
+}
+
+```
+
+
+# Correlations of soil with yield & unripe fruit ratio - separated by Variety
+```{r}
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(openxlsx)
+
+# Soil and response variables
+soil_vars_names <- c(
+  "Clay_pct", "Silt_pct", "Sand_pct", "Wilting_Point_pct", "Field_Capacity_pct",
+  "OM_pct", "pH", "EC_uS_cm", "Total_N_mg_kg", "Available_P_mg_kg", 
+  "Available_K_meq_100g",
+  "Active_Lime_pctCaCO3", "B_mg_kg", "Fe_mg_kg", "Mn_mg_kg", "Cu_mg_kg", 
+  "Zn_mg_kg",
+  "Exchangeable_Ca_meq_100g", "Exchangeable_Mg_meq_100g", 
+  "Exchangeable_Na_meq_100g",
+  "Exchangeable_K_meq_100g", "Available_Ca_meq_100g", "Available_Mg_meq_100g",
+  "Available_Na_meq_100g", "C_N_ratio", "CEC_meq_100g"
+)
+
+responses_names <- c("Avg_Kg_Per_tree", "unripe_ratio")
+
+# Safe Spearman function
+safe_spearman <- function(x, y) {
+  df <- data.frame(x, y) %>% drop_na()
+  if (nrow(df) < 3 || sd(df$x) == 0 || sd(df$y) == 0)
+    return(c(r = NA_real_, p = NA_real_))
+  test <- cor.test(df$x, df$y, method = "spearman", exact = FALSE)
+  c(r = as.numeric(test$estimate), p = test$p.value)
+}
+
+# Significance stars
+sig_stars <- function(p) {
+  case_when(
+    is.na(p) ~ "",
+    p < 0.001 ~ "***",
+    p < 0.01  ~ "**",
+    p < 0.05  ~ "*",
+    TRUE ~ ""
+  )
+}
+
+# ---------------------------------------------------------
+# FUNCTION: correlation per variety (single dataset)
+# ---------------------------------------------------------
+compute_corr_by_variety <- function(data) {
+
+  varieties <- unique(data$Variety)
+  results <- list()
+
+  for (v in varieties) {
+    data_sub <- data %>% filter(Variety == v)
+
+    for (resp in responses_names) {
+      for (soil in soil_vars_names) {
+
+        out <- safe_spearman(data_sub[[resp]], data_sub[[soil]])
+
+        results[[length(results) + 1]] <- data.frame(
+          Variety = v,
+          Response = resp,
+          Soil = soil,
+          r = out["r"],
+          p = out["p"],
+          stringsAsFactors = FALSE
+        )
+      }
+    }
+  }
+
+  bind_rows(results)
+}
+
+# ---------------------------------------------------------
+# RUN: Only one correlation table (with outlier included)
+# ---------------------------------------------------------
+corr_by_var <- compute_corr_by_variety(analysis_data)
+
+# Add formatted labels
+corr_by_var <- corr_by_var %>%
+  mutate(
+    r_label = ifelse(is.na(r), "NA",
+                     paste0(round(r, 2), sig_stars(p)))
+  ) %>%
+  dplyr::select(Variety, Response, Soil, r_label)
+
+# ---------------------------------------------------------
+# SAVE to Excel
+# ---------------------------------------------------------
+# write.xlsx(corr_by_var, file = "Correlation_by_Variety.xlsx", overwrite = TRUE)
+
+corr_by_var
+```
+
+
+## Heatmaps for correlations by variety
+```{r}
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+
+# ---- Use the correlation table we already produced ----
+# corr_by_var must contain: Variety, Response, Soil, r (numeric)
+
+# If you only have r_label, extract numeric r again:
+corr_numeric <- corr_by_var %>% 
+  mutate(r = as.numeric(gsub("\\*+", "", r_label)))   # remove stars
+
+
+# ---- Pivot to wide to check structure (optional) ----
+# But heatmap works directly from long format.
+
+
+# ---- Heatmap ----
+ggplot(corr_numeric, aes(x = Response, y = Soil, fill = r)) +
+  geom_tile(color = "white") +
+  scale_fill_gradient2(
+    low = "#2166AC",     # blue for negative
+    mid = "white",
+    high = "#B2182B",    # red for positive
+    midpoint = 0,
+    na.value = "grey90"
+  ) +
+  facet_wrap(~ Variety, ncol = 1, scales = "free_y") +
+  labs(
+    title = "Spearman Correlations per Variety",
+    x = "Response Variable",
+    y = "Soil Parameter",
+    fill = "r (Spearman)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(size = 15, face = "bold"),
+    panel.grid = element_blank()
+  )
+
+
+# More organized way to lok at each heatmap alone (per variety):
+library(tidyverse)
+library(ggplot2)
+
+plot_heatmap_sorted <- function(df, variety_name){
+
+  # Convert the correlation label to numeric
+  df2 <- df %>%
+    filter(Variety == variety_name) %>%
+    mutate(r_numeric = as.numeric(gsub("[^0-9.-]", "", r_label)))   # remove stars
+
+  # Replace NA with 0 for ordering
+  df2$r_numeric_for_sort <- ifelse(is.na(df2$r_numeric), 0, df2$r_numeric)
+
+  # Reorder Soil and Response by absolute correlation strength
+  df2 <- df2 %>%
+    mutate(
+      Soil = fct_reorder(Soil, abs(r_numeric_for_sort)),
+      Response = fct_reorder(Response, abs(r_numeric_for_sort))
+    )
+
+  # Plot heatmap
+  ggplot(df2, aes(x = Soil, y = Response, fill = r_numeric)) +
+    geom_tile(color = "white") +
+    geom_text(aes(label = r_label), size = 4) +
+    scale_fill_gradient2(
+      low = "blue", high = "red", mid = "white",
+      midpoint = 0, limits = c(-1, 1), na.value = "grey80"
+    ) +
+    labs(
+      title = paste("Correlation Heatmap -", variety_name),
+      x = "Soil Property",
+      y = "Response Variable",
+      fill = "r"
+    ) +
+    theme_minimal(base_size = 14) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+}
+
+
+plot_heatmap_sorted(corr_by_var, "Sukkary")
+plot_heatmap_sorted(corr_by_var, "Khudri")
+
+```
+
+
+# Different - more informative - LMM: fixed-effects, cultivar-nested regression with within-variety centering
+```{r}
+## ============================================================
+## CULTIVAR-NESTED FIXED-EFFECTS ANALYSIS (ALL-IN-ONE)
+## ============================================================
+
+## Required packages
+library(dplyr)
+library(car)
+library(performance)
+library(broom)
+library(ggplot2)
+
+## ------------------------------------------------------------
+## 1. DATA PREPARATION
+## ------------------------------------------------------------
+
+# Ensure Variety is a factor
+full_data$Variety <- factor(full_data$Variety)
+
+# Center predictors within Variety (TRUE nesting)
+full_data <- full_data %>%
+  group_by(Variety) %>%
+  mutate(
+    total_water_w = total_water - mean(total_water, na.rm = TRUE),
+    EC_uS_cm_w    = EC_uS_cm    - mean(EC_uS_cm,    na.rm = TRUE),
+    Silt_pct_w    = Silt_pct    - mean(Silt_pct,    na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+## ------------------------------------------------------------
+## 2. MODEL FITTING
+## ------------------------------------------------------------
+
+# --- Yield model (Avg_Kg_Per_tree)
+m_yield_nested <- lm(
+  Avg_Kg_Per_tree ~ Variety +
+    Variety:total_water_w +
+    Variety:EC_uS_cm_w +
+    Variety:Silt_pct_w,
+  data = full_data
+)
+
+# --- Fruit quality model (unripe_ratio)
+m_unripe_nested <- lm(
+  unripe_ratio ~ Variety +
+    Variety:total_water_w +
+    Variety:EC_uS_cm_w +
+    Variety:Silt_pct_w,
+  data = full_data
+)
+
+## ------------------------------------------------------------
+## 3. MODEL SUMMARIES & PROPER INFERENCE
+## ------------------------------------------------------------
+
+# Coefficient-level summaries
+summary(m_yield_nested)
+  ### ==>> R-squared = 0.945, adj. R-squared = 0.85 --> Very high explanatory power 
+### (expected with 7 predictors & n=12) | 
+### Residual SE = 1.52 kg --> Reasonable relative to mean yields (~ 20-23 kg) | 
+### Model F-test significant (p = 0.022) --> The model explains within-variety 
+###                                         yield variation better than noise
+  ### + Intercept = mean yield of the reference cultivar (Khudri) at its own average conditions |
+### VarietySukkary = Sukkary yields ~3.6 kg/tree more than Khudri, 
+###                at each cultivar’s own mean water & soil 
+### ---> This is a clean cultivar baseline difference, not confounded by 
+###                                                       soil or water anymore.
+  ### ++>> Within the observed irrigation range of each cultivar, 
+### total applied water was not significantly associated with yield for either 
+###                                                         Khudri or Sukkary.
+  ### ++ Both EC slopes are: small, opposite in sign, non-significant; 
+### This is expected given: narrow EC range, EC structured by cultivar, 
+### low within-cultivar variability | 
+### Conclusion: “EC did not explain additional within-cultivar yield variation 
+###                       once cultivar-specific baselines were accounted for.
+  ### +++ Increasing silt within Khudri plots is associated with lower yield; 
+### Effect is weaker and less certain in Sukkary; This is the only variable 
+### approaching biological relevance | Conclusion: “Silt content showed a 
+###                 marginal negative association with yield within cultivars, 
+###                                       particularly in Khudri palms.
+
+summary(m_unripe_nested)
+  ### This model is not supported by the data ! 
+### >>> Adjusted R-squared = -0.27; Global F-test: p = 0.70; 
+### No coefficients close to significance; Type III tests all NS | 
+### >>> “None of the considered predictors explained within-cultivar variation 
+### in unripe fruit ratio.” 
+### This is a valid null result, not a failure; 
+### This is a power and biology issue, not a modeling error.
+
+
+# Type III tests (correct for fully interacted models)
+Anova(m_yield_nested, type = "III")
+  ### Does this predictor explain within-cultivar variation as a group?
+  ### | Term    | p-value   | Interpretation                       |
+#     | ------- | --------- | ------------------------------------ |
+#     | Variety | **0.015** | Cultivars differ in baseline yield   |
+#     | Water   | 0.45      | No within-cultivar irrigation effect |
+#     | EC      | 0.36      | No soil salinity signal              |
+#     | Silt    | **0.076** | Marginal soil texture effect         |
+
+
+Anova(m_unripe_nested, type = "III")
+
+
+# Multicollinearity diagnostics
+check_collinearity(m_yield_nested)
+check_collinearity(m_unripe_nested)
+  ### high VIF for Variety:total_water_w  and Variety:Silt_pct_w because of 
+### Fully interacted models, Small sample size, Limited within-cultivar spread, 
+### and Predictors correlated within Khudri...>> *MODELS should be simplified*.
+
+## ------------------------------------------------------------
+## 4. MODEL DIAGNOSTICS
+## ------------------------------------------------------------
+
+# Yield model diagnostics
+par(mfrow = c(2, 2))
+plot(m_yield_nested)
+
+# Unripe ratio diagnostics
+par(mfrow = c(2, 2))
+plot(m_unripe_nested)
+
+# Normality of residuals (descriptive only; small n)
+shapiro.test(residuals(m_yield_nested))
+shapiro.test(residuals(m_unripe_nested))
+
+## ------------------------------------------------------------
+## 5. INFLUENCE & LEVERAGE CHECKS
+## ------------------------------------------------------------
+
+# Yield influence table
+yield_influence <- augment(m_yield_nested) %>%
+  mutate(Tree_Number = full_data$Tree_Number) %>%
+  dplyr::select(Tree_Number, Variety, .cooksd, .hat, .std.resid) %>%
+  arrange(desc(.cooksd))
+
+yield_influence
+    ### *"Given the small sample size, estimates were sensitive to individual observations."* 
+### >> Khudri has 2 highly influential points (111335 and 111345) with a large 
+##                 Cook's distance, which also largely affect the slope...
+
+# Unripe ratio influence table
+unripe_influence <- augment(m_unripe_nested) %>%
+  mutate(Tree_Number = full_data$Tree_Number) %>%
+  dplyr::select(Tree_Number, Variety, .cooksd, .hat, .std.resid) %>%
+  arrange(desc(.cooksd))
+
+unripe_influence
+    ### *"Given the small sample size, estimates were sensitive to individual observations."* 
+## >> Khudri has 2 highly influential points (111335 and 111345) with a large 
+##                   Cook's distance, which also largely affect the slope...
+
+
+## ------------------------------------------------------------
+## 6. MODEL-FAITHFUL VISUALIZATIONS
+## ------------------------------------------------------------
+
+# Yield vs water (within-cultivar slopes)
+ggplot(full_data, aes(total_water_w, Avg_Kg_Per_tree, color = Variety)) +
+  geom_point(size = 3) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    x = "Deviation from cultivar mean water (L)",
+    y = "Average yield per tree (kg)",
+    title = "Within-cultivar irrigation effects on yield"
+  ) +
+  theme_minimal(base_size = 14)
+
+# Unripe ratio vs water (within-cultivar slopes)
+ggplot(full_data, aes(total_water_w, unripe_ratio, color = Variety)) +
+  geom_point(size = 3) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    x = "Deviation from cultivar mean water (L)",
+    y = "Unripe fruit ratio",
+    title = "Within-cultivar irrigation effects on fruit quality"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+
+## Pruning the model: yield model is over-parameterized for n = 12
+```{r}
+### Scientifically justified reduced model based on results: 
+### exclude EC -> no signal | 
+### keep Water -> central hypothesis | 
+### keep Silt -> the  only soil variable with signal
+
+m_yield_reduced <- lm(
+  Avg_Kg_Per_tree ~ Variety +
+    Variety:total_water_w +
+    Variety:Silt_pct_w,
+  data = full_data
+)
+
+summary(m_yield_reduced)
+  ### R-squared = 0.91, adj. R-squared = 0.83; Residual SE = 1.61 kg; 
+### Overall model p = 0.0046; This is a strong model for n = 12.
+  ### VarietySukkary = +3.57 kg/tree (p = 0.008) 
+### ==> "At cultivar-specific average soil and irrigation conditions, 
+### Sukkary palms produced approximately 3.6 kg more fruit per tree than Khudri palms."
+  ### water effects (cultivar specific): Khudri: +0.00257 (p = 0.081) 
+### >> Khudri shows a marginal positive association between water and yield, 
+### Sukkary: -0.00036 (p = 0.824) >> Sukkary shows no detectable association. 
+### ==> "Within the observed irrigation range, yield showed a weak positive 
+### association with total applied water in Khudri palms, 
+###whereas no such relationship was detected in Sukkary palms." 
+###    *** This is within-cultivar, not causal, and is range-limited.
+  ### “Soil silt content showed a significant negative association with yield 
+### when evaluated within cultivars, with a stronger effect observed in Khudri palms.” 
+### << Increasing silt within cultivars is associated with lower yield; 
+### The effect is much stronger in Khudri, and exists even after controlling for 
+###                                                                   irrigation 
+
+Anova(m_yield_reduced, type = "III")
+ # | Term    | p-value   | Meaning                                 |
+#  | ------- | --------- | --------------------------------------- |
+#  | Variety | **0.008** | Cultivars differ in baseline yield      |
+#  | Water   | 0.19      | No overall within-cultivar water effect |
+#  | Silt    | **0.014** | Soil texture explains yield variation   |
+### >> clear hierarchy of effects: Cultivar identity > 
+###  > Soil texture (silt) > Irrigation (weak, cultivar-dependent)
+
+
+check_collinearity(m_yield_reduced)
+### VIF ~ 10–11 for interaction terms is Expected with: small n, interactions, 
+### within-cultivar centering; that is acceptable because: predictors are 
+### conceptually distinct, model is inferential, not predictive, 
+### and coefficients are stable and interpretable
+### ==>> “Although variance inflation factors were elevated for interaction terms, 
+### this reflects limited within-cultivar variability and does not compromise
+###   interpretation of cultivar-specific slopes.”
+
+# comparing the complex and more parsimonious models:
+anova(m_yield_reduced, m_yield_nested)
+### insignificant p-value => Adding EC_uS_cm (as cultivar-specific slopes) 
+### does not significantly improve model fit. Dropping EC is statistically justified, 
+### we improved parsimony, reduced instability and collinearity, 
+### and strengthened inference.
+```
+
+
+# FRUIT QUALITY PARAMETERS - with Variety, total_water, & Soil
+## Preparing the data
+```{r}
+# Core packages
+library(dplyr)
+library(ggplot2)
+library(psych)
+library(car)
+
+
+# 1. Load fruit quality data
+
+fruit <- read.csv("Fruit_Results_Final.csv")
+  # Ensure identifiers are consistent
+  fruit$Tree_Number <- as.character(fruit$Tree_Number)
+
+
+# 2. Load & prepare irrigation summary
+  
+irrigation_summary$Tree_Number <- as.character(irrigation_summary$Tree_Number)
+
+# 3. Load & prepare soil summary
+
+soil_data_summary$Tree_Number <- as.character(soil_data_summary$Tree_Number)
+
+# 4. Merge fruit quality with irrigation and soil
+
+fruit_merged <- fruit %>%
+  left_join(irrigation_summary, by = "Tree_Number") %>%
+  left_join(soil_data_summary, by = "Tree_Number")
+
+str(fruit_merged) # check structure
+
+
+# 5.Converting Sugars values into g/100g DM
+fruit_merged <- fruit_merged %>%
+  mutate(
+    # Dry matter fraction
+    DW_fraction = 1 - (Flesh_g_Water_per_100gfruit / 100),
+
+    # Sugars converted to dry weight basis (g / 100 g DW)
+    fructose_g_per_100g_DW =
+      fructose_g_per_100g / DW_fraction,
+
+    glucose_g_per_100g_DW =
+      glucose_g_per_100g / DW_fraction,
+
+    sucrose_g_per_100g_DW =
+      sucrose_g_per_100g / DW_fraction,
+
+    reducing_sugars_g_per_100g_DW =
+      reducing_sugars_g_per_100g / DW_fraction
+  )
+
+# structure check:
+str(fruit_merged)
+
+# value check (DW should be > FW):
+fruit_merged %>%
+  select(
+    fructose_g_per_100g,
+    fructose_g_per_100g_DW,
+    Flesh_g_Water_per_100gfruit
+  ) %>%
+  head()
+
+# 6. Define fruit quality parameter groups
+
+composition_vars <- c(
+  "Flesh_g_Water_per_100gfruit",
+  "soluble_sugar_content_brix",
+  "fructose_g_per_100g",
+  "glucose_g_per_100g",
+  "sucrose_g_per_100g",
+  "reducing_sugars_g_per_100g",
+  "fructose_g_per_100g_DW", # adding DW sugars 
+  "glucose_g_per_100g_DW",
+  "sucrose_g_per_100g_DW",
+  "reducing_sugars_g_per_100g_DW"
+)
+
+functional_vars <- c(
+  "Flesh_TPC_mg_per_kg_DM",
+  "Seed_TPC_mg_per_kg_DM",
+  "Flesh_mg_DPPH_per_g_DM",
+  "Seed_mg_DPPH_per_g_DM"
+)
+
+structural_vars <- c(
+  "g_dietary_fiber_per_100gflesh",
+  "g_dietary_fiber_per_100gseed"
+)
+
+fruit_quality_vars <- c(composition_vars, functional_vars, structural_vars)
+```
+
+
+## Descriptive statistics
+```{r}
+# GLOBAL Descriptive stats:
+library(dplyr)
+library(tidyr)
+
+fruit_desc_global <- fruit_merged %>%
+  select(all_of(fruit_quality_vars)) %>%
+  summarise(across(
+    everything(),
+    list(
+      Mean   = ~mean(.x, na.rm = TRUE),
+      SD     = ~sd(.x, na.rm = TRUE),
+      Median = ~median(.x, na.rm = TRUE),
+      Min    = ~min(.x, na.rm = TRUE),
+      Max    = ~max(.x, na.rm = TRUE),
+      CV_pct = ~sd(.x, na.rm = TRUE) / mean(.x, na.rm = TRUE) * 100
+    )
+  )) %>%
+  pivot_longer(
+    cols = everything(),
+    names_to = c("Parameter", "Statistic"),
+    names_pattern = "(.+)_(Mean|SD|Median|Min|Max|CV_pct)"
+  ) %>%
+  pivot_wider(
+    names_from = Statistic,
+    values_from = value
+  ) %>%
+  arrange(Parameter)
+
+fruit_desc_global
+
+
+
+# Descriptive stats separated by Variety 
+fruit_desc_by_variety <- fruit_merged %>%
+  group_by(Variety) %>%
+  summarise(across(
+    all_of(fruit_quality_vars),
+    list(
+      Mean   = ~mean(.x, na.rm = TRUE),
+      SD     = ~sd(.x, na.rm = TRUE),
+      Median = ~median(.x, na.rm = TRUE),
+      Min    = ~min(.x, na.rm = TRUE),
+      Max    = ~max(.x, na.rm = TRUE),
+      CV_pct = ~sd(.x, na.rm = TRUE) / mean(.x, na.rm = TRUE) * 100
+    )
+  )) %>%
+  pivot_longer(
+    cols = -Variety,
+    names_to = c("Parameter", "Statistic"),
+    names_pattern = "(.+)_(Mean|SD|Median|Min|Max|CV_pct)"
+  ) %>%
+  pivot_wider(
+    names_from = Statistic,
+    values_from = value
+  ) %>%
+  arrange(Parameter, Variety)
+
+fruit_desc_by_variety
+
+
+
+## saving descriptive stats
+#library(openxlsx)
+
+# Create a new workbook
+#wb <- createWorkbook()
+
+# Add worksheets
+#addWorksheet(wb, "Global_Stats")
+#addWorksheet(wb, "By_Variety")
+
+# Write data
+#writeData(wb, "Global_Stats", fruit_desc_global)
+#writeData(wb, "By_Variety", fruit_desc_by_variety)
+
+# Save workbook
+#saveWorkbook(wb, "Fruit_Descriptive_Stats.xlsx", overwrite = TRUE)
+
+```
+
+## Descriptive Plots
+```{r}
+##############################################
+## FRUIT QUALITY DESCRIPTIVE STATISTICS & PLOTS
+##############################################
+
+#------------ 0.0. assumption checks ---------
+library(rstatix)
+library(multcompView)
+library(car)
+
+get_sig_letters <- function(data, response, group = "Variety") {
+
+  df <- data %>%
+    select(all_of(c(group, response))) %>%
+    drop_na()
+
+  # --- Normality by group
+  shapiro_p <- df %>%
+  group_by(.data[[group]]) %>%
+  summarise(
+    p = if (length(unique(.data[[response]])) > 1)
+          shapiro.test(.data[[response]])$p.value
+        else
+          1,
+    .groups = "drop"
+  )
+
+normal <- all(shapiro_p$p > 0.05)
+
+  # --- Homogeneity of variances
+  levene_p <- car::leveneTest(
+    as.formula(paste(response, "~", group)),
+    data = df
+  )$`Pr(>F)`[1]
+
+  equal_var <- levene_p > 0.05
+
+  # --- Choose test
+  if (normal & equal_var) {
+
+    fit <- aov(as.formula(paste(response, "~", group)), data = df)
+    tuk <- TukeyHSD(fit)[[group]]
+
+    pvals <- tuk[, "p adj"]
+    names(pvals) <- rownames(tuk)
+
+  } else if (normal & !equal_var) {
+
+    gh <- df %>% games_howell_test(as.formula(paste(response, "~", group)))
+    pvals <- gh$p.adj
+    names(pvals) <- paste(gh$group1, gh$group2, sep = "-")
+
+  } else {
+
+    dunn <- df %>% dunn_test(as.formula(paste(response, "~", group)),
+                             p.adjust.method = "bonferroni")
+    pvals <- dunn$p.adj
+    names(pvals) <- paste(dunn$group1, dunn$group2, sep = "-")
+  }
+
+  # --- Compact letters
+  letters <- multcompLetters(pvals, threshold = 0.05)$Letters
+
+  tibble(
+    Variety = names(letters),
+    Letters = letters
+  )
+}
+#----------->> Normal+homoscedastic = ANOVA + Tukey 
+#           // Normal+heteroscedastic = Welch ANOVA + Games-Howell
+#           // Non-normal = Kruskal-Wallis + Dunn
+
+
+
+library(tidyverse)
+library(psych)
+library(ggplot2)
+
+# --------------------------------------------
+# 0. Setup
+# --------------------------------------------
+
+# Create output folder
+if (!dir.exists("fruit_plots_and_descriptive_stats")) {
+  dir.create("fruit_plots_and_descriptive_stats")
+}
+
+# --------------------------------------------
+# 1. Descriptive statistics table
+# --------------------------------------------
+
+fruit_stats <- fruit_merged %>%
+  select(all_of(fruit_quality_vars)) %>%
+  psych::describe() %>%
+  as.data.frame() %>%
+  select(n, mean, sd, median, min, max, range, skew, kurtosis) %>%
+  round(3) %>%
+  rownames_to_column(var = "Parameter")
+
+head(fruit_stats)
+# write.csv(
+#  fruit_stats,
+#  "fruit_plots_and_descriptive_stats/fruit_quality_stats.csv",
+#  row.names = FALSE)
+
+# --------------------------------------------
+# 2. Histograms + density plots (global)
+# --------------------------------------------
+
+for (v in fruit_quality_vars) {
+
+  p <- fruit_merged %>%
+    ggplot(aes(x = .data[[v]])) +
+    geom_histogram(aes(y = ..density..),
+                   bins = 15,
+                   fill = "grey80",
+                   color = "black",
+                   alpha = 0.6) +
+    geom_density(linewidth = 1.1, color = "red") +
+    theme_minimal() +
+    labs(
+      title = paste("Histogram of", v),
+      x = v,
+      y = "Density"
+    )
+
+  print(p)
+
+#  ggsave(
+#    paste0("fruit_plots_and_descriptive_stats/hist_", v, ".png"),
+ #   plot = p, width = 6, height = 4)
+}
+
+# --------------------------------------------
+# 3. Violin + boxplots by Variety
+# --------------------------------------------
+
+for (v in fruit_quality_vars) {
+
+  sig_letters <- get_sig_letters(fruit_merged, v)
+
+  label_pos <- fruit_merged %>%
+    group_by(Variety) %>%
+    summarise(
+      y = max(.data[[v]], na.rm = TRUE) * 1.08
+    ) %>%
+    left_join(sig_letters, by = "Variety")
+
+  p <- fruit_merged %>%
+    ggplot(aes(x = Variety, y = .data[[v]], fill = Variety)) +
+    geom_violin(trim = FALSE, alpha = 0.6) +
+    geom_boxplot(width = 0.12, outlier.shape = NA) +
+    geom_text(
+      data = label_pos,
+      aes(x = Variety, y = y, label = Letters),
+      inherit.aes = FALSE,
+      size = 5,
+      fontface = "bold"
+    ) +
+    theme_minimal() +
+    labs(
+      title = paste("Distribution of", v, "by Variety"),
+      x = "Variety",
+      y = v
+    ) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+ 
+  print(p)
+  
+#  ggsave(
+ #   paste0("fruit_plots_and_descriptive_stats/violin_", v, ".png"),
+ #   plot = p, width = 6, height = 4)
+}
+
+# --------------------------------------------
+# 4. Global boxplots with labeled outliers (tree numbers)
+# --------------------------------------------
+
+for (v in fruit_quality_vars) {
+
+  x <- fruit_merged[[v]]
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  IQR_val <- Q3 - Q1
+  lower <- Q1 - 1.5 * IQR_val
+  upper <- Q3 + 1.5 * IQR_val
+
+  outliers <- fruit_merged %>%
+    filter(.data[[v]] < lower | .data[[v]] > upper)
+
+  p <- ggplot(fruit_merged, aes(x = "", y = .data[[v]])) +
+    geom_boxplot(outlier.colour = "red", outlier.size = 3) +
+    geom_text(
+      data = outliers,
+      aes(label = Tree_Number, y = .data[[v]]),
+      color = "blue",
+      vjust = -0.5,
+      size = 3
+    ) +
+    theme_minimal(base_size = 14) +
+    labs(
+      title = paste("Boxplot of", v),
+      x = "",
+      y = v
+    )
+  
+  print(p)
+  
+ # ggsave(
+  #  paste0("fruit_plots_and_descriptive_stats/outlier_", v, ".png"),
+  #  plot = p, width = 6, height = 4)
+}
+
+
+# --------------------------------------------
+# 5. Outliers by Variety (with tree labels + significance letters)
+# --------------------------------------------
+
+for (v in fruit_quality_vars) {
+
+  # --- Outlier detection
+  df_out <- fruit_merged %>%
+    group_by(Variety) %>%
+    mutate(
+      Q1 = quantile(.data[[v]], 0.25, na.rm = TRUE),
+      Q3 = quantile(.data[[v]], 0.75, na.rm = TRUE),
+      IQR_val = Q3 - Q1,
+      is_outlier = (.data[[v]] < Q1 - 1.5 * IQR_val) |
+                   (.data[[v]] > Q3 + 1.5 * IQR_val)
+    ) %>%
+    ungroup()
+
+  outliers <- df_out %>% filter(is_outlier)
+
+  # --- Significance letters (assumption-aware)
+  sig_letters <- get_sig_letters(fruit_merged, v)
+
+  # --- y-position for letters (per Variety)
+  label_pos <- fruit_merged %>%
+    group_by(Variety) %>%
+    summarise(
+      y = max(.data[[v]], na.rm = TRUE) * 1.10,
+      .groups = "drop"
+    ) %>%
+    left_join(sig_letters, by = "Variety")
+
+  # --- Plot
+  p <- ggplot(df_out, aes(x = Variety, y = .data[[v]], fill = Variety)) +
+    geom_boxplot(outlier.shape = NA, alpha = 0.5) +
+    geom_jitter(width = 0.2, size = 2.5, alpha = 0.6) +
+    geom_text(
+      data = outliers,
+      aes(label = Tree_Number),
+      color = "red",
+      nudge_x = 0.25,
+      vjust = -0.4,
+      size = 3
+    ) +
+    geom_text(
+      data = label_pos,
+      aes(x = Variety, y = y, label = Letters),
+      inherit.aes = FALSE,
+      size = 5,
+      fontface = "bold"
+    ) +
+    theme_minimal(base_size = 14) +
+    labs(
+      title = paste("Distribution of", v, "by Variety"),
+      x = "Variety",
+      y = v
+    ) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+  print(p)
+  
+#  ggsave(
+ #   paste0("fruit_plots_and_descriptive_stats/outlier_variety_", v, ".png"),
+ #   plot = p, width = 6, height = 4)
+}
+
+# --------------------------------------------
+# 6. Q-Q plots with Shapiro–Wilk p-values
+# --------------------------------------------
+
+for (v in fruit_quality_vars) {
+
+  x <- fruit_merged[[v]]
+  x <- x[!is.na(x)]
+  p_val <- if (length(x) >= 3 & length(x) <= 5000)
+    shapiro.test(x)$p.value else NA
+
+  p <- ggplot(fruit_merged, aes(sample = .data[[v]])) +
+    stat_qq() +
+    stat_qq_line() +
+    theme_minimal() +
+    labs(title = paste("Q-Q Plot for", v)) +
+    annotate(
+      "text",
+      x = Inf, y = -Inf,
+      label = paste0("Shapiro p = ", signif(p_val, 3)),
+      hjust = 1.1, vjust = -1.1,
+      size = 4,
+      color = "red"
+    )
+
+  print(p)
+  
+#  ggsave(
+ #   paste0("fruit_plots_and_descriptive_stats/qq_", v, ".png"),
+  #  plot = p, width = 6, height = 4)
+}
+
+
+# --------------------------------------------
+# 7. Faceted histogram overview (screening)
+# --------------------------------------------
+
+fruit_long <- fruit_merged %>%
+  select(Tree_Number, Variety, all_of(fruit_quality_vars)) %>%
+  pivot_longer(
+    cols = all_of(fruit_quality_vars),
+    names_to = "Parameter",
+    values_to = "Value"
+  )
+
+p <- ggplot(fruit_long, aes(x = Value)) +
+  geom_histogram(bins = 15, fill = "grey80", color = "black") +
+  facet_wrap(~ Parameter, scales = "free") +
+  theme_bw() +
+  labs(
+    title = "Histograms of Fruit Quality Parameters",
+    x = "Value",
+    y = "Frequency"
+  )
+  
+print(p)
+
+# ggsave(
+#  "fruit_plots_and_descriptive_stats/faceted_histograms.png",
+#  plot = p, width = 12, height = 8)
+
+```
+
+
+## Fruit quality parameters - Correlations among eachother
+```{r}
+# Normality Checks for fruit quality variables (to determine the use of Pearson
+#                                               or Spearman correlations)
+
+normality_decision_table <- data.frame(
+  Parameter = fruit_quality_vars
+) %>%
+  rowwise() %>%
+  mutate(
+    Shapiro_p = shapiro.test(fruit_merged[[Parameter]])$p.value,
+    Normality = ifelse(Shapiro_p >= 0.05, "Yes", "No"),
+    Correlation_Type = ifelse(Shapiro_p >= 0.05,
+                              "Pearson",
+                              "Spearman")
+  ) %>%
+  ungroup()
+
+normality_decision_table
+
+### “Although most fruit quality parameters showed approximately normal 
+### distributions, several variables deviated from normality and the overall 
+### sample size was limited. To ensure methodological consistency and robustness, 
+### Spearman rank correlation coefficients were therefore used for all 
+### inter-correlations among fruit quality parameters.” ++ 
+### “This approach avoids mixing correlation methods within a single matrix 
+### and provides a conservative assessment of monotonic associations among fruit 
+###   quality traits.”
+
+
+# or also looking at the normality of total water:
+normality_decision_table_full <- data.frame(
+  Parameter = fruit_quality_vars
+) %>%
+  rowwise() %>%
+  mutate(
+    Shapiro_p_response = shapiro.test(fruit_merged[[Parameter]])$p.value,
+    Shapiro_p_water = shapiro.test(fruit_merged$total_water)$p.value,
+    Normality = ifelse(Shapiro_p_response >= 0.05 &
+                         Shapiro_p_water >= 0.05,
+                       "Yes", "No"),
+    Correlation_Type = ifelse(Normality == "Yes",
+                              "Pearson",
+                              "Spearman")
+  ) %>%
+  ungroup()
+
+normality_decision_table_full
+
+# -------
+
+
+# Global Spearman correlation matrix
+
+### Spearman correlations were used consistently for interrelationships among 
+### fruit quality parameters to ensure robustness to non-normality, small sample 
+### size, and monotonic but non-linear associations
+
+## ===============================
+## FRUIT QUALITY CORRELATIONS
+## ===============================
+
+library(dplyr)
+library(tidyr)
+library(reshape2)
+library(ggplot2)
+library(gt)
+
+# -------------------------------
+# 1. Select fruit quality data
+# -------------------------------
+fruit_quality_data <- fruit_merged %>%
+  select(all_of(fruit_quality_vars))
+
+# -------------------------------
+# 2. Spearman correlation matrix
+# -------------------------------
+cor_mat <- cor(
+  fruit_quality_data,
+  method = "spearman",
+  use = "pairwise.complete.obs"
+)
+
+# -------------------------------
+# 3. P-value matrix
+# -------------------------------
+p_mat <- matrix(
+  NA,
+  nrow = ncol(fruit_quality_data),
+  ncol = ncol(fruit_quality_data),
+  dimnames = list(colnames(fruit_quality_data),
+                  colnames(fruit_quality_data))
+)
+
+for (i in seq_len(ncol(fruit_quality_data))) {
+  for (j in seq_len(ncol(fruit_quality_data))) {
+    p_mat[i, j] <- cor.test(
+      fruit_quality_data[[i]],
+      fruit_quality_data[[j]],
+      method = "spearman"
+    )$p.value
+  }
+}
+
+# -------------------------------
+# 4. Significance stars
+# -------------------------------
+star_mat <- matrix(
+  "",
+  nrow = nrow(p_mat),
+  ncol = ncol(p_mat),
+  dimnames = dimnames(p_mat)
+)
+
+star_mat[p_mat < 0.05]  <- "*"
+star_mat[p_mat < 0.01]  <- "**"
+star_mat[p_mat < 0.001] <- "***"
+
+# -------------------------------
+# 5. Combine correlations + stars
+# -------------------------------
+# Make a copy of cor_mat as character
+cor_mat_stars <- matrix(
+  paste0(round(cor_mat, 2), star_mat),
+  nrow = nrow(cor_mat),
+  ncol = ncol(cor_mat)
+)
+
+# Set row and column names explicitly
+rownames(cor_mat_stars) <- rownames(cor_mat)
+colnames(cor_mat_stars) <- colnames(cor_mat)
+
+# Remove diagonal
+diag(cor_mat_stars) <- ""
+
+
+# -------------------------------
+# 6. Optional: logical reordering
+# -------------------------------
+param_order <- c(
+  "Flesh_g_Water_per_100gfruit",
+  "soluble_sugar_content_brix",
+  "fructose_g_per_100g",
+  "glucose_g_per_100g",
+  "sucrose_g_per_100g",
+  "reducing_sugars_g_per_100g",
+  "fructose_g_per_100g_DW",
+  "glucose_g_per_100g_DW",
+  "sucrose_g_per_100g_DW",
+  "reducing_sugars_g_per_100g_DW",
+  "Flesh_TPC_mg_per_kg_DM",
+  "Seed_TPC_mg_per_kg_DM",
+  "Flesh_mg_DPPH_per_g_DM",
+  "Seed_mg_DPPH_per_g_DM",
+  "g_dietary_fiber_per_100gflesh",
+  "g_dietary_fiber_per_100gseed"
+)
+
+cor_mat_stars <- cor_mat_stars[param_order, param_order]
+cor_mat       <- cor_mat[param_order, param_order]
+p_mat         <- p_mat[param_order, param_order]
+
+# -------------------------------
+# 7. Correlation table (gt)
+# -------------------------------
+cor_table_gt <- as.data.frame(cor_mat_stars) %>%
+  tibble::rownames_to_column("Parameter") %>%
+  gt(rowname_col = "Parameter") %>%
+  tab_header(
+    title = "Spearman correlation matrix of fruit quality parameters",
+    subtitle = "Values are Spearman’s rho with significance levels (* p < 0.05, ** p < 0.01, *** p < 0.001)"
+  ) %>%
+  fmt_markdown(columns = everything()) %>%
+  tab_options(
+    table.font.size = "small",
+    data_row.padding = px(3)
+  )
+
+cor_table_gt
+
+# -------------------------------
+# 8. Correlation heatmap (raw) with stars
+# -------------------------------
+cor_long <- melt(cor_mat)
+p_long   <- melt(p_mat)
+
+cor_long$stars <- ""
+cor_long$stars[p_long$value < 0.05]  <- "*"
+cor_long$stars[p_long$value < 0.01]  <- "**"
+cor_long$stars[p_long$value < 0.001] <- "***"
+
+ggplot(cor_long, aes(Var2, Var1, fill = value)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = stars), size = 4) +
+  scale_fill_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red",
+    midpoint = 0,
+    limits = c(-1, 1),
+    name = "Spearman rho"
+  ) +
+  theme_minimal() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.title = element_blank(),
+    panel.grid = element_blank()
+  ) +
+  labs(
+    title = "Spearman correlation heatmap of fruit quality parameters",
+    subtitle = "Stars indicate significance (* p < 0.05, ** p < 0.01, *** p < 0.001)"
+  )
+
+# ---------------------------------------
+## 8.1 CLUSTERED CORRELATION HEATMAP WITH STARS
+# ---------------------------------------
+
+library(reshape2)
+library(ggplot2)
+
+# Hierarchical clustering on correlation matrix
+
+  # Distance based on absolute correlation
+dist_mat <- as.dist(1 - abs(cor_mat))
+
+  # Hierarchical clustering
+hc <- hclust(dist_mat, method = "complete")
+
+  # Extract clustered variable order
+var_order <- hc$labels[hc$order]
+
+
+# Reorder correlation and p-value matrices
+cor_mat_ord <- cor_mat[var_order, var_order]
+p_mat_ord   <- p_mat[var_order, var_order]
+
+
+# Convert to long format and add significance stars
+cor_long <- melt(cor_mat_ord)
+p_long   <- melt(p_mat_ord)
+
+cor_long$stars <- ""
+cor_long$stars[p_long$value < 0.05]  <- "*"
+cor_long$stars[p_long$value < 0.01]  <- "**"
+cor_long$stars[p_long$value < 0.001] <- "***"
+
+
+# Clustered correlation heatmap with stars
+p <- ggplot(cor_long, aes(Var2, Var1, fill = value)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = stars), size = 4) +
+  scale_fill_gradient2(
+    low = "blue",
+    mid = "white",
+    high = "red",
+    midpoint = 0,
+    limits = c(-1, 1),
+    name = "Spearman rho"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 10),
+    axis.title  = element_blank(),
+    panel.grid  = element_blank()
+  ) +
+  labs(
+    title = "Clustered Spearman correlation heatmap of 
+                    fruit quality parameters",
+    subtitle = "                    Hierarchical clustering on |rho| 
+                              stars indicate significance 
+                            (* p < 0.05, ** p < 0.01, *** p < 0.001)"
+  )
+
+p
+
+# Save figure
+# ggsave(
+#  filename = "fruit_plots_and_descriptive_stats/clustered_correlation_heatmap.png",
+#  plot = p,
+#  width = 10,
+#  height = 8,
+#  dpi = 300)
+```
+
+## Correlations vs total water
+```{r}
+fruit_water_cor_table <- data.frame(
+  Parameter = fruit_quality_vars,
+  rho = sapply(fruit_quality_vars, function(v)
+    cor.test(fruit_merged[[v]],
+             fruit_merged$total_water,
+             method = "spearman")$estimate),
+  p_value = sapply(fruit_quality_vars, function(v)
+    cor.test(fruit_merged[[v]],
+             fruit_merged$total_water,
+             method = "spearman")$p.value)
+)
+
+fruit_water_cor_table
+
+### Parameter -> the fruit quality trait being tested against total water applied.
+### rho -> Spearman correlation coefficient b/w that fruit parameter & total_water
+  ### Range: -1 to 1
+  ### Positive -> parameter increases as water increases
+  ### Negative -> parameter decreases as water increases
+  ### Magnitude indicates strength:
+      ### 0.0-0.3 -> weak
+      ### 0.3-0.6 -> moderate
+      ### 0.6-1.0 -> strong
+### p_value -> significance of the correlation
+  ### p < 0.05 -> statistically significant
+  ### p >= 0.05 -> not significant
+
+
+# !!! Key patterns in our table !!!
+## Water content of flesh -> positively correlated with total water
+## Sugar-related parameters (Brix, some sugars) -> negatively correlated with 
+##                                               total water (dilution effect).
+## Antioxidant parameters (TPC, DPPH) -> mixed correlations: 
+##             some positive (Seed_TPC, Seed_DPPH), some negative (Flesh_DPPH).
+
+## Not all correlations are significant -> only focus on p < 0.05 when making claims.
+
+# Heatmap
+library(ggplot2)
+library(dplyr)
+
+# Add significance flag
+fruit_water_cor_table <- fruit_water_cor_table %>%
+  mutate(significant = ifelse(p_value < 0.05, "Yes", "No"),
+         water_variable = "total_water")  # Add column for plotting
+
+# Heatmap
+ggplot(fruit_water_cor_table, aes(x = water_variable, y = Parameter, fill = rho)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = ifelse(significant == "Yes", sprintf("%.2f*", rho), sprintf("%.2f", rho))),
+            color = "black", size = 4) +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0,
+                       limits = c(-1, 1), name = "Spearman rho") +
+  labs(title = "Spearman Correlations between Fruit Quality Traits 
+                                          and Total Water",
+       x = "Irrigation Variable", y = "Fruit Trait") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+## Correlations vs relevant soil variables
+```{r}
+soil_vars <- c("EC_uS_cm", "Silt_pct")
+
+fruit_merged <- fruit_merged %>%
+  mutate(
+    across(all_of(c(fruit_quality_vars, soil_vars)), as.numeric)
+  )
+
+library(dplyr)
+library(purrr)
+
+fruit_soil_cor_table <- expand.grid(
+  Parameter = fruit_quality_vars,
+  Soil_var = soil_vars,
+  stringsAsFactors = FALSE
+) %>%
+  mutate(
+    # compute correlation per row using map2_dfr
+    cor_results = pmap(
+      list(Parameter, Soil_var),
+      function(p, s) {
+        x <- fruit_merged[[p]]
+        y <- fruit_merged[[s]]
+        # remove NAs
+        idx <- complete.cases(x, y)
+        x_clean <- x[idx]
+        y_clean <- y[idx]
+        # check for enough data
+        if(length(x_clean) > 1 && length(unique(x_clean)) > 1 && 
+           length(unique(y_clean)) > 1) {
+          test <- cor.test(x_clean, y_clean, method = "spearman")
+          return(tibble(rho = test$estimate, p_value = test$p.value))
+        } else {
+          return(tibble(rho = NA_real_, p_value = NA_real_))
+        }
+      }
+    )
+  ) %>%
+  unnest(cor_results)
+
+fruit_soil_cor_table
+
+# Heatmap
+library(ggplot2)
+library(dplyr)
+
+# Add significance flag
+fruit_soil_cor_table <- fruit_soil_cor_table %>%
+  mutate(significant = ifelse(p_value < 0.05, "Yes", "No"))
+
+# Heatmap
+ggplot(fruit_soil_cor_table, aes(x = Soil_var, y = Parameter, fill = rho)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = ifelse(significant == "Yes", sprintf("%.2f*", rho), sprintf("%.2f", rho))),
+            color = "black", size = 3) +
+  scale_fill_gradient2(low = "blue", mid = "white", high = "red", midpoint = 0,
+                       limits = c(-1, 1), name = "Spearman rho") +
+  labs(title = "Spearman Correlations between Fruit Quality Traits 
+                                          and Soil Variables",
+       x = "Soil Variable", y = "Fruit Trait") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+
+### 1. EC_uS_cm correlations: 
+###  Strong negative correlation with Flesh_g_Water_per_100gfruit 
+###                                     (rho ~ -0.61, p ~ 0.007)
+###  Strong positive correlations with sugars like fructose, glucose, 
+###                           and reducing_sugars (rho ~ 0.56-0.64, p < 0.02)
+### Other traits like TPC, DPPH, fiber show weaker, mostly non-significant correlations
+
+### 2. Silt_pct correlations:
+### All correlations are weak (rho between -0.17 and 0.40) 
+###   and none are statistically significant (p > 0.09)
+
+### Quick interpretation:
+### Electrical conductivity (EC) is the soil factor that seems to influence 
+###       fruit sugar content and water content in our dataset.
+### Silt content doesn’t show meaningful correlation with our measured fruit traits.
+
+```
+
+
+# Fruit quality parameters modeling: fixed-effects, cultivar-nested regression with within-variety centering
+```{r}
+## ============================================================
+## CULTIVAR-NESTED ANALYSIS: LOOP OVER ALL FRUIT QUALITY PARAMETERS
+## ============================================================
+
+library(dplyr)
+library(car)
+library(performance)
+library(broom)
+library(ggplot2)
+library(purrr)
+
+# -------------------------------
+# 1. Define responses
+# -------------------------------
+fruit_quality_vars <- c(
+  "Flesh_g_Water_per_100gfruit",
+  "soluble_sugar_content_brix",
+  "fructose_g_per_100g",
+  "glucose_g_per_100g",
+  "sucrose_g_per_100g",
+  "reducing_sugars_g_per_100g",
+  "fructose_g_per_100g_DW",
+  "glucose_g_per_100g_DW",
+  "sucrose_g_per_100g_DW",
+  "reducing_sugars_g_per_100g_DW",
+  "Flesh_TPC_mg_per_kg_DM",
+  "Seed_TPC_mg_per_kg_DM",
+  "Flesh_mg_DPPH_per_g_DM",
+  "Seed_mg_DPPH_per_g_DM",
+  "g_dietary_fiber_per_100gflesh",
+  "g_dietary_fiber_per_100gseed"
+)
+
+# -------------------------------
+# 2. Prepare data: factor & center predictors
+# -------------------------------
+fruit_centered <- fruit_merged %>%
+  mutate(Variety = factor(Variety)) %>%
+  group_by(Variety) %>%
+  mutate(
+    total_water_w = total_water - mean(total_water, na.rm = TRUE),
+    EC_uS_cm_w    = EC_uS_cm    - mean(EC_uS_cm,    na.rm = TRUE),
+    Silt_pct_w    = Silt_pct    - mean(Silt_pct,    na.rm = TRUE)
+  ) %>%
+  ungroup()
+
+# containers for all outputs:
+models            <- list()
+model_summaries   <- list()
+anova_tables      <- list()
+collinearity_tbls <- list()
+diagnostics_tbls  <- list()
+influence_tbls    <- list()
+plots_water       <- list()
+
+
+# -------------------------------
+# 3. Loop over each parameter
+# -------------------------------
+for (resp in fruit_quality_vars) {
+
+  # -------------------------------
+  # Model
+  # -------------------------------
+  formula_str <- paste0(
+    resp, " ~ Variety + ",
+    "Variety:total_water_w + Variety:EC_uS_cm_w + Variety:Silt_pct_w"
+  )
+
+  model <- lm(as.formula(formula_str), data = fruit_centered)
+  models[[resp]] <- model
+
+  # -------------------------------
+  # Model summary (tidy)
+  # -------------------------------
+  model_summaries[[resp]] <- tidy(model)
+
+  # -------------------------------
+  # Type III ANOVA
+  # -------------------------------
+  anova_tables[[resp]] <- broom::tidy(Anova(model, type = "III"))
+
+  # -------------------------------
+  # Multicollinearity
+  # -------------------------------
+  collinearity_tbls[[resp]] <- check_collinearity(model)
+
+  # -------------------------------
+  # Diagnostics table
+  # -------------------------------
+  shapiro_res <- shapiro.test(residuals(model))
+
+  diagnostics_tbls[[resp]] <- tibble(
+    Response   = resp,
+    Shapiro_W  = shapiro_res$statistic,
+    Shapiro_p  = shapiro_res$p.value,
+    Normality  = ifelse(shapiro_res$p.value > 0.05, "Yes", "No"),
+    R2         = summary(model)$r.squared,
+    Adj_R2     = summary(model)$adj.r.squared
+  )
+
+  # -------------------------------
+  # Influence / leverage
+  # -------------------------------
+  influence_tbls[[resp]] <- augment(model) %>%
+    mutate(
+      Tree_Number = fruit_centered$Tree_Number,
+      Variety     = fruit_centered$Variety
+    ) %>%
+    select(
+      Tree_Number, Variety,
+      .cooksd, .hat, .std.resid
+    ) %>%
+    arrange(desc(.cooksd))
+
+  # -------------------------------
+  # Within-cultivar irrigation plot
+  # -------------------------------
+  plots_water[[resp]] <-
+    ggplot(fruit_centered,
+           aes(x = total_water_w, y = .data[[resp]], color = Variety)) +
+    geom_point(size = 3) +
+    geom_smooth(method = "lm", se = TRUE) +
+    labs(
+      x = "Deviation from cultivar mean water",
+      y = resp,
+      title = paste("Within-cultivar irrigation effect on", resp)
+    ) +
+    theme_minimal(base_size = 14)
+}
+
+
+# ------------------------------------
+## Viewing results for each parameter
+# ------------------------------------
+model_summaries[["Flesh_g_Water_per_100gfruit"]]
+anova_tables[["Flesh_g_Water_per_100gfruit"]]
+collinearity_tbls[["Flesh_g_Water_per_100gfruit"]]
+diagnostics_tbls[["Flesh_g_Water_per_100gfruit"]]
+influence_tbls[["Flesh_g_Water_per_100gfruit"]]
+plots_water[["Flesh_g_Water_per_100gfruit"]]
+
+model_summaries[["fructose_g_per_100g"]]
+anova_tables[["fructose_g_per_100g"]]
+collinearity_tbls[["fructose_g_per_100g"]]
+diagnostics_tbls[["fructose_g_per_100g"]]
+influence_tbls[["fructose_g_per_100g"]]
+plots_water[["fructose_g_per_100g"]]
+
+model_summaries[["glucose_g_per_100g"]]
+anova_tables[["glucose_g_per_100g"]]
+collinearity_tbls[["glucose_g_per_100g"]]
+diagnostics_tbls[["glucose_g_per_100g"]]
+influence_tbls[["glucose_g_per_100g"]]
+plots_water[["glucose_g_per_100g"]]
+
+model_summaries[["reducing_sugars_g_per_100g"]]
+anova_tables[["reducing_sugars_g_per_100g"]]
+collinearity_tbls[["reducing_sugars_g_per_100g"]]
+diagnostics_tbls[["reducing_sugars_g_per_100g"]]
+influence_tbls[["reducing_sugars_g_per_100g"]]
+plots_water[["reducing_sugars_g_per_100g"]]
+
+model_summaries[["sucrose_g_per_100g"]]
+anova_tables[["sucrose_g_per_100g"]]
+collinearity_tbls[["sucrose_g_per_100g"]]
+diagnostics_tbls[["sucrose_g_per_100g"]]
+influence_tbls[["sucrose_g_per_100g"]]
+plots_water[["sucrose_g_per_100g"]]
+
+model_summaries[["fructose_g_per_100g_DW"]]
+anova_tables[["fructose_g_per_100g_DW"]]
+collinearity_tbls[["fructose_g_per_100g_DW"]]
+diagnostics_tbls[["fructose_g_per_100g_DW"]]
+influence_tbls[["fructose_g_per_100g_DW"]]
+plots_water[["fructose_g_per_100g_DW"]]
+
+model_summaries[["glucose_g_per_100g_DW"]]
+anova_tables[["glucose_g_per_100g_DW"]]
+collinearity_tbls[["glucose_g_per_100g_DW"]]
+diagnostics_tbls[["glucose_g_per_100g_DW"]]
+influence_tbls[["glucose_g_per_100g_DW"]]
+plots_water[["glucose_g_per_100g_DW"]]
+
+model_summaries[["reducing_sugars_g_per_100g_DW"]]
+anova_tables[["reducing_sugars_g_per_100g_DW"]]
+collinearity_tbls[["reducing_sugars_g_per_100g_DW"]]
+diagnostics_tbls[["reducing_sugars_g_per_100g_DW"]]
+influence_tbls[["reducing_sugars_g_per_100g_DW"]]
+plots_water[["reducing_sugars_g_per_100g_DW"]]
+
+model_summaries[["sucrose_g_per_100g_DW"]]
+anova_tables[["sucrose_g_per_100g_DW"]]
+collinearity_tbls[["sucrose_g_per_100g_DW"]]
+diagnostics_tbls[["sucrose_g_per_100g_DW"]]
+influence_tbls[["sucrose_g_per_100g_DW"]]
+plots_water[["sucrose_g_per_100g_DW"]]
+
+model_summaries[["soluble_sugar_content_brix"]]
+anova_tables[["soluble_sugar_content_brix"]]
+collinearity_tbls[["soluble_sugar_content_brix"]]
+diagnostics_tbls[["soluble_sugar_content_brix"]]
+influence_tbls[["soluble_sugar_content_brix"]]
+plots_water[["soluble_sugar_content_brix"]]
+
+model_summaries[["Flesh_TPC_mg_per_kg_DM"]]
+anova_tables[["Flesh_TPC_mg_per_kg_DM"]]
+collinearity_tbls[["Flesh_TPC_mg_per_kg_DM"]]
+diagnostics_tbls[["Flesh_TPC_mg_per_kg_DM"]]
+influence_tbls[["Flesh_TPC_mg_per_kg_DM"]]
+plots_water[["Flesh_TPC_mg_per_kg_DM"]]
+
+model_summaries[["Seed_TPC_mg_per_kg_DM"]]
+anova_tables[["Seed_TPC_mg_per_kg_DM"]]
+collinearity_tbls[["Seed_TPC_mg_per_kg_DM"]]
+diagnostics_tbls[["Seed_TPC_mg_per_kg_DM"]]
+influence_tbls[["Seed_TPC_mg_per_kg_DM"]]
+plots_water[["Seed_TPC_mg_per_kg_DM"]]
+
+model_summaries[["Flesh_mg_DPPH_per_g_DM"]]
+anova_tables[["Flesh_mg_DPPH_per_g_DM"]]
+collinearity_tbls[["Flesh_mg_DPPH_per_g_DM"]]
+diagnostics_tbls[["Flesh_mg_DPPH_per_g_DM"]]
+influence_tbls[["Flesh_mg_DPPH_per_g_DM"]]
+plots_water[["Flesh_mg_DPPH_per_g_DM"]]
+
+model_summaries[["Seed_mg_DPPH_per_g_DM"]]
+anova_tables[["Seed_mg_DPPH_per_g_DM"]]
+collinearity_tbls[["Seed_mg_DPPH_per_g_DM"]]
+diagnostics_tbls[["Seed_mg_DPPH_per_g_DM"]]
+influence_tbls[["Seed_mg_DPPH_per_g_DM"]]
+plots_water[["Seed_mg_DPPH_per_g_DM"]]
+
+model_summaries[["g_dietary_fiber_per_100gflesh"]]
+anova_tables[["g_dietary_fiber_per_100gflesh"]]
+collinearity_tbls[["g_dietary_fiber_per_100gflesh"]]
+diagnostics_tbls[["g_dietary_fiber_per_100gflesh"]]
+influence_tbls[["g_dietary_fiber_per_100gflesh"]]
+plots_water[["g_dietary_fiber_per_100gflesh"]]
+
+model_summaries[["g_dietary_fiber_per_100gseed"]]
+anova_tables[["g_dietary_fiber_per_100gseed"]]
+collinearity_tbls[["g_dietary_fiber_per_100gseed"]]
+diagnostics_tbls[["g_dietary_fiber_per_100gseed"]]
+influence_tbls[["g_dietary_fiber_per_100gseed"]]
+plots_water[["g_dietary_fiber_per_100gseed"]]
+
+
+bind_rows(diagnostics_tbls)
+```
+
+
+## Comparing Sugars by FW and DW  
+```{r}
+library(tidyr)
+library(dplyr)
+
+fruit_long <- fruit_merged %>%
+  select(Tree_Number, Variety, total_water, all_of(fruit_quality_vars)) %>%
+  pivot_longer(
+    cols = all_of(fruit_quality_vars),
+    names_to = "Parameter",
+    values_to = "Value"
+  ) %>%
+  mutate(
+    Sugar_basis = ifelse(grepl("_DW$", Parameter), "Dry weight", "Fresh weight"),
+    Parameter_clean = gsub("_g_per_100g(_DW)?", "", Parameter),
+    Parameter_clean = gsub("_", " ", Parameter_clean)
+  )
+fruit_long <- fruit_long %>%
+  group_by(Variety) %>%
+  mutate(total_water_c = total_water - mean(total_water, na.rm = TRUE)) %>%
+  ungroup()
+
+# Boxplots: FW vs DW sugars by variety
+library(ggplot2)
+
+ggplot(
+  fruit_long %>%
+    filter(Parameter_clean %in% c(
+      "fructose",
+      "glucose",
+      "sucrose",
+      "reducing sugars"
+    )),
+  aes(x = Variety, y = Value, fill = Variety)
+) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(
+    aes(color = Variety),
+    width = 0.15,
+    size = 2,
+    alpha = 0.7
+  ) +
+  facet_grid(
+    Sugar_basis ~ Parameter_clean,
+    scales = "free_y"
+  ) +
+  labs(
+    title = "Fresh-weight vs Dry-weight Sugar Concentrations by Variety",
+    x = "Variety",
+    y = "Sugar concentration",
+    fill = "Variety",
+    color = "Variety"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    legend.position = "right",
+    strip.text = element_text(size = 13, face = "bold"),
+    plot.title = element_text(size = 18, face = "bold", hjust = 0.5),
+    axis.text.x = element_text(size = 12),
+    axis.title.x = element_text(size = 14),
+    axis.title.y = element_text(size = 14)
+  )
+
+# Water–sugar relationships: FW vs DW contrasted
+  # to test whether irrigation effects survive DW normalization
+ggplot(
+  fruit_long %>%
+    filter(Parameter_clean %in% c(
+      "fructose",
+      "glucose",
+      "sucrose",
+      "reducing sugars"
+    )),
+  aes(x = total_water_c, y = Value, color = Variety)
+) +
+  geom_point(size = 2.5, alpha = 0.8) +
+  geom_smooth(method = "lm", se = TRUE) +
+  facet_grid(
+    Sugar_basis ~ Parameter_clean,
+    scales = "free_y"
+  ) +
+  labs(
+    title = "Within-Variety Irrigation Effects on Sugar Concentrations (FW vs DW)",
+    x = "Centered total irrigation (within variety)",
+    y = "Sugar concentration",
+    color = "Variety"
+  ) +
+  theme_minimal(base_size = 14)
+
+## ==> Sugar-water slopes are invariant to FW vs DW normalization; Changes in 
+##     sugar concentrations with irrigation (if present) reflect true changes in 
+##     sugar accumulation per unit dry matter, not water-driven dilution...
+
+## ** Moisture within a variety barely varies by 2-3%, so the slope within each
+## variety remains nearly identical... it just re-scales each variety vertically.
+## ** That is also because moisture does not vary with irrigation, DW just 
+## re-scaled FW and the visual scaling hides these magnitude shifts.
+```
+
+
+\newpage
+
+### *Big-picture synthesis*
+### Across all fruit quality traits:
+###     Variety is the dominant driver of fruit quality
+###     Irrigation water, EC, and silt show weak or inconsistent effects
+###     Strong multicollinearity exists among interaction terms
+###     Several sugar traits violate normality
+###     Influence diagnostics show a few highly leveraged trees
+### ==>> Genetic/cultivar effects dominate fruit quality variation under the studied irrigation regime.
+
+
+### *Important Results*: 
+
+### Key/Conclusive finding: "Fruit quality variation was driven primarily by cultivar (variety), while irrigation amount and soil properties exerted weak, inconsistent, or cultivar-specific effects"
+###   "Soluble sugar content (Brix) differed significantly among cultivars, explaining nearly 90% of the observed variation. Within-cultivar deviations in irrigation amount and soil properties did not significantly influence sweetness." --> Sweetness is genetically regulated; Irrigation management within the studied range does not modulate Brix.
+###   "Total phenolic content was strongly cultivar-dependent, particularly in seeds, where cultivar identity explained over 90% of the observed variation." --> Antioxidant potential is genetically controlled; Seeds represent a biochemically stable antioxidant reservoir.
+###    "Seed antioxidant activity closely followed cultivar-specific patterns and was strongly associated with seed phenolic content, with limited evidence of modulation by soil texture." --> Seed antioxidant activity is structurally and genetically constrained; Environmental effects are secondary and cultivar-specific.
+
+### Secondary/supporive fondings:
+###     "Individual sugar fractions showed strong inter-correlations and cultivar-level differences; however, inference was sensitive to non-normality and influential observations." --> These parameters reinforce Brix results, Not independent drivers (avoid redundancy), -- Use descriptive stats + correlations, not heavy modeling emphasis.
+###     "Dietary fiber content exhibited limited sensitivity to irrigation or soil conditions and showed relatively small variation among cultivars."
+
+### Downplayed findings:
+###   flesh DPPH -- low explanatory power
+###   water x soil interactions -- inconsistent & unstable
+###   overinterpretation of sugar fractions -- redundant with Brix
+## ==> "Several traits exhibited high within-cultivar variability, limiting the strength of statistical inference."
+
+\newpage
+
+### *Integrated interpretation across analyses (correlations & regressions)*:
+###     What the correlations showed: 1. Strong sugar–sugar relationships, 2. Strong seed TPC–seed DPPH relationship, 3. Negative relationship between fruit water content and sugar concentration.
+###     What the models confirmed: 1. These relationships are primarily cultivar-driven, 2. Environmental variables explain only a small proportion of within-cultivar variance.
+###   Key synthesis: "While several fruit quality parameters were strongly inter-correlated, regression analyses demonstrated that these relationships largely reflect cultivar-level differences rather than direct responses to irrigation or soil conditions."
+
+
+### -->> Irrigation optimizes yield but has limited effect on fruit quality; genetic control dominates sugars and antioxidants.
+
+### ++ how this feeds into Water Productivity ==>> "Optimizing water productivity in date palm can be achieved by reducing irrigation inputs without compromising fruit quality, with cultivar choice being the primary determinant of sugar composition and biochemical traits."
+
+
+
+### Statistics note on VIFs: Despite collinearity between irrigation and soil covariates, the consistency of null irrigation effects across FW, DW, sugars, and integrative traits supports the robustness of the conclusions.
+
+
+
+
+
