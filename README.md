@@ -3,7 +3,7 @@
 This repository contains the R Markdown file used for statistical analyses
 in the MSc thesis:
 
-**Optimizing water productivity in Date Palm**
+**Optimizing water productivity in Date Palm (_Phoenix dactylifera L._): Impact on Yield and Fruit Quality**
 
 **Author:** Rena Halawi Ghosn  
 **Institution:** KAUST  
