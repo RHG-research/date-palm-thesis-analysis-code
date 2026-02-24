@@ -69,9 +69,10 @@ summary(irrigation_summary$avg_water_per_day[irrigation_summary$Variety == "Sukk
 
 
 # Distribution of total water per variety:
+library(ggplot2)
 ggplot(irrigation_summary, aes(x = Variety, y = total_water, fill = Variety)) +
   geom_boxplot(alpha = 0.6, outlier.shape = NA) +     # draw boxplots 
-                                                # (no outliers since we plot points)
+                                            # (no outliers since we plot points)
   geom_jitter(
     aes(color = Variety), 
     width = 0.15, size = 3, alpha = 0.8
